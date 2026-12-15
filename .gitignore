@@ -3,3 +3,14 @@
 \#*\#
 .#*
 .aider*
+
+# Debug/probe scratch from development sessions
+.probe.txt
+.llminate-probe.txt
+.gitlog.txt
+.hook-out.txt
+.hook-fixture.json
+.codex-schema/
+
+# Conversation transcripts llminate writes into the project
+.llminate/

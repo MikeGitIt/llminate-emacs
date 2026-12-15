@@ -296,13 +296,18 @@ REQUEST-ID and SEND-RESULT-FN are forwarded to the execution or denial path.
 Keybindings in the prompt:
   y -- approve and execute
   n -- deny
-  a -- always allow this command (upgrade to `allow' level) and execute"
+  a -- always allow this command (upgrade to `allow' level) and execute
+
+If no answer can be read at all, reports that distinctly rather than
+silently reporting it as a user denial."
   (let ((prompt-msg (format "[llminate] Execute `%s'%s? (y)es (n)o (a)lways: "
                             command
                             (if args
                                 (format " with args %S" args)
                               ""))))
-    (let ((response (read-char-exclusive prompt-msg)))
+    (let ((response (condition-case nil
+                        (read-char-choice prompt-msg '(?y ?n ?a))
+                      (error nil))))
       (cond
        ((eq response ?y)
         (llminate-emacs-commands--do-execute command args request-id send-result-fn))
@@ -310,9 +315,15 @@ Keybindings in the prompt:
         (llminate-emacs-commands-upgrade-to-allow command)
         (message "[llminate] '%s' upgraded to always-allow" command)
         (llminate-emacs-commands--do-execute command args request-id send-result-fn))
+       ((eq response ?n)
+        (funcall send-result-fn request-id nil
+                 (format "User denied execution of '%s'" command)))
+       ;; No answer could be read — a broken prompt must never be
+       ;; reported as a decision the user made.
        (t
         (funcall send-result-fn request-id nil
-                 (format "User denied execution of '%s'" command)))))))
+                 (format "Could not prompt for approval of '%s': no interactive input available"
+                         command)))))))
 
 ;;;; CLI dispatch — entry point for emacsclient -e
 ;;
@@ -348,10 +359,17 @@ Usage from a shell (requires `server-start' in Emacs):
       (llminate-emacs-commands--cli-execute command args))
      ;; Prompt — ask the user synchronously (blocks emacsclient until answered)
      ((eq level 'prompt)
-      (let ((response (read-char-exclusive
-                       (format "[llminate] Execute `%s'%s? (y)es (n)o (a)lways: "
-                               command
-                               (if args (format " with args %S" args) "")))))
+      ;; An `emacsclient -e' eval has no input focus, so the read below
+      ;; silently fails unless the frame is raised FIRST.
+      (select-frame-set-input-focus (selected-frame))
+      (let ((response
+             (condition-case nil
+                 (read-char-choice
+                  (format "[llminate] Execute `%s'%s? (y)es (n)o (a)lways: "
+                          command
+                          (if args (format " with args %S" args) ""))
+                  '(?y ?n ?a))
+               (error nil))))
         (cond
          ((eq response ?y)
           (llminate-emacs-commands--cli-execute command args))
@@ -359,25 +377,60 @@ Usage from a shell (requires `server-start' in Emacs):
           (llminate-emacs-commands-upgrade-to-allow command)
           (message "[llminate] '%s' upgraded to always-allow" command)
           (llminate-emacs-commands--cli-execute command args))
-         (t
+         ((eq response ?n)
           (json-encode `((success . :json-false)
-                         (error . ,(format "User denied execution of '%s'"
-                                           command)))))))))))
+                         (error . ,(format "User denied execution of '%s'" command)))))
+         ;; No answer could be read — do NOT report this as a denial.
+         (t
+          (json-encode
+           `((success . :json-false)
+             (error . ,(format "Could not prompt for approval of '%s': no interactive input available"
+                               command)))))))))))
+
+(defun llminate-emacs-commands--supply-current-project ()
+  "Return a one-element ARGS list holding the current project.
+Signals rather than prompting when there is no project, since this
+runs in a non-interactive `emacsclient' context where a prompt
+cannot be answered."
+  (list (or (project-current nil)
+            (error "No current project for this buffer"))))
+
+(defvar llminate-emacs-commands--arg-suppliers
+  '(("project-root"  . llminate-emacs-commands--supply-current-project)
+    ("project-files" . llminate-emacs-commands--supply-current-project))
+  "Alist of COMMAND name -> function returning a default ARGS list.
+Consulted when the caller supplies no arguments but the underlying
+function requires some and is not a command, so `call-interactively'
+cannot fill them in.  Without this, `project-root' called bare fails
+with \"Wrong number of arguments: (1 . 1), 0\".")
 
 (defun llminate-emacs-commands--cli-execute (command args)
   "Execute COMMAND with ARGS in the user's code window.
 When ARGS is nil and the function is interactive, uses
 `call-interactively' so the command's interactive spec provides
-defaults.  If applying with ARGS fails (wrong-number-of-arguments),
-retries without args.  Raises the Emacs frame after execution so
-display commands (magit-diff, find-file, etc.) are visible when
-called from an external process.
+defaults.  When ARGS is nil and COMMAND has an entry in
+`llminate-emacs-commands--arg-suppliers', those arguments are
+supplied.  When COMMAND names a variable rather than a function
+\(e.g. `default-directory'), its value is returned.  If applying with
+ARGS fails (wrong-number-of-arguments), retries without args.  Raises
+the Emacs frame after execution so display commands (magit-diff,
+find-file, etc.) are visible when called from an external process.
 Returns a JSON string with `success'/`result' or `error'."
   (condition-case err
       (let* ((fn (intern command))
+             (args (or args
+                       (let ((supplier (cdr (assoc command
+                                                   llminate-emacs-commands--arg-suppliers))))
+                         (and supplier (funcall supplier)))))
              (raw-result (with-selected-window
                              (llminate-emacs-commands--user-window)
                            (cond
+                            ;; Registry entries that name a variable, not a
+                            ;; function (e.g. `default-directory').
+                            ((and (null args)
+                                  (not (fboundp fn))
+                                  (boundp fn))
+                             (symbol-value fn))
                             (args
                              (condition-case _
                                  (apply fn args)

@@ -203,12 +203,25 @@ Layout:
   +----------+--------+---------+-----------+
   | activity log      | prompt input        |
   +-------------------+---------------------+"
+  ;; Each panel is marked `dedicated' so `display-buffer' will not reuse
+  ;; its window for something else, which is what let *Compile-Log*,
+  ;; *Warnings*, Help and ordinary file buffers take over the prompt or
+  ;; chat panel and leave the layout scrambled.
+  ;;
+  ;; `side' (weak) dedication, NOT t.  Both stop `display-buffer' from
+  ;; reusing the window, but strong dedication also makes
+  ;; `set-window-buffer' signal an error, and makes `switch-to-buffer'
+  ;; issued from the panel display elsewhere AND select that other
+  ;; window -- i.e. typing C-x b or C-x C-f in the prompt throws your
+  ;; cursor out of it into whatever window Emacs picked.
+  ;;
   ;; Chat log — right side
   (display-buffer-in-side-window
    (llminate-chat--log-buffer)
    `((side . right)
      (window-width . ,llminate-layout-chat-width)
      (slot . 0)
+     (dedicated . side)
      (window-parameters . ((no-delete-other-windows . t)))))
   ;; Activity log — bottom left
   (display-buffer-in-side-window
@@ -216,6 +229,7 @@ Layout:
    `((side . bottom)
      (window-height . ,llminate-layout-activity-height)
      (slot . 0)
+     (dedicated . side)
      (window-parameters . ((no-delete-other-windows . t)))))
   ;; Prompt input — bottom right
   (display-buffer-in-side-window
@@ -223,6 +237,7 @@ Layout:
    `((side . bottom)
      (window-height . ,llminate-layout-prompt-height)
      (slot . 1)
+     (dedicated . side)
      (window-parameters . ((no-delete-other-windows . t)))))
   ;; Treemacs on the left (if available)
   (when (fboundp 'treemacs-get-local-window)

@@ -59,21 +59,98 @@
         (plist-get (cdr entry) :prefix)
       "llm")))
 
+(defcustom llminate-mode-rate-limit-warn 0.8
+  "Utilization fraction above which the usage indicator is highlighted."
+  :type 'number
+  :group 'llminate)
+
+(defcustom llminate-mode-show-rate-limit t
+  "Whether to append backend usage to the modeline indicator."
+  :type 'boolean
+  :group 'llminate)
+
+(defun llminate-mode--short-window-name (name)
+  "Abbreviate a rate-limit window NAME such as \"five_hour\" to \"5h\"."
+  (pcase name
+    ("five_hour" "5h")
+    ("seven_day" "7d")
+    ("one_hour"  "1h")
+    (_ (replace-regexp-in-string "_" "" name))))
+
+(defun llminate-mode--rate-limit-segment ()
+  "Return a modeline segment describing backend usage, or an empty string.
+
+Shows the window closest to its limit, as a percentage, so the indicator
+carries an actual number rather than the bare word \"rate_limit\".  The
+full breakdown -- every window, its utilization and when it resets --
+is on the tooltip."
+  (let ((info (and llminate-mode-show-rate-limit
+                   (fboundp 'llminate-bridge-rate-limit)
+                   (llminate-bridge-rate-limit))))
+    (if (null info)
+        ""
+      (let* ((windows (plist-get info :windows))
+             (worst nil))
+        (dolist (w windows)
+          (let ((u (plist-get (cdr w) :utilization)))
+            (when (and (numberp u)
+                       (or (null worst)
+                           (> u (plist-get (cdr worst) :utilization))))
+              (setq worst w))))
+        (if (null worst)
+            ""
+          (let* ((u (plist-get (cdr worst) :utilization))
+                 (pct (round (* 100 u)))
+                 (hot (>= u llminate-mode-rate-limit-warn))
+                 (text (format " %s:%d%%%s"
+                               (llminate-mode--short-window-name (car worst))
+                               pct
+                               (if (plist-get info :overage) "+" "")))
+                 (tip (concat
+                       (format "Backend usage (status: %s)\n"
+                               (or (plist-get info :status) "unknown"))
+                       (mapconcat
+                        (lambda (w)
+                          (let ((uu (plist-get (cdr w) :utilization))
+                                (rr (plist-get (cdr w) :resets-at)))
+                            (format "  %-10s %3d%%%s"
+                                    (car w)
+                                    (round (* 100 (or uu 0)))
+                                    (if rr
+                                        (format "  resets %s"
+                                                (format-time-string "%a %H:%M" rr))
+                                      ""))))
+                        windows "\n")
+                       (when (plist-get info :overage)
+                         "\n  (using overage)"))))
+            (propertize text
+                        'face (if hot 'warning 'shadow)
+                        'help-echo tip)))))))
+
+(defun llminate-mode--compose (base)
+  "Return BASE with the usage segment appended."
+  (concat base (llminate-mode--rate-limit-segment)))
+
 (defun llminate-mode--update-modeline ()
   "Update the modeline string based on bridge state and active backend."
   (let ((state (llminate-bridge-state))
         (prefix (llminate-mode--backend-prefix)))
     (setq llminate-mode--modeline-string
-          (cond
-           ((eq state 'stopped)           (format " %s[off]" prefix))
-           ((eq state 'starting)          (format " %s[start]" prefix))
-           ((eq state 'idle)              (format " %s[idle]" prefix))
-           ((eq state 'streaming)         (format " %s[streaming]" prefix))
-           ((eq state 'tool-executing)    (format " %s[tool]" prefix))
-           ((eq state 'awaiting-approval) (format " %s[awaiting]" prefix))
-           ((eq state 'emacs-eval)        (format " %s[emacs]" prefix))
-           (t                             (format " %s[?]" prefix))))
+          (llminate-mode--compose
+           (cond
+            ((eq state 'stopped)           (format " %s[off]" prefix))
+            ((eq state 'starting)          (format " %s[start]" prefix))
+            ((eq state 'idle)              (format " %s[idle]" prefix))
+            ((eq state 'streaming)         (format " %s[streaming]" prefix))
+            ((eq state 'tool-executing)    (format " %s[tool]" prefix))
+            ((eq state 'awaiting-approval) (format " %s[awaiting]" prefix))
+            ((eq state 'emacs-eval)        (format " %s[emacs]" prefix))
+            (t                             (format " %s[?]" prefix)))))
     (force-mode-line-update t)))
+
+(defun llminate-mode--on-rate-limit (_info)
+  "Refresh the modeline when the backend reports new usage."
+  (llminate-mode--update-modeline))
 
 ;; Hook into bridge events to keep the modeline current
 (defun llminate-mode--on-start ()
@@ -92,20 +169,22 @@
   "Modeline update for ToolUse — show tool name."
   (let ((prefix (llminate-mode--backend-prefix)))
     (setq llminate-mode--modeline-string
-          (format " %s[tool:%s]" prefix
-                  (if (> (length name) 12)
-                      (substring name 0 12)
-                    name)))
+          (llminate-mode--compose
+           (format " %s[tool:%s]" prefix
+                   (if (> (length name) 12)
+                       (substring name 0 12)
+                     name))))
     (force-mode-line-update t)))
 
 (defun llminate-mode--on-emacs-eval (command _args _rid)
   "Modeline update for EmacsEval — show command name."
   (let ((prefix (llminate-mode--backend-prefix)))
     (setq llminate-mode--modeline-string
-          (format " %s[emacs:%s]" prefix
-                  (if (> (length command) 12)
-                      (substring command 0 12)
-                    command)))
+          (llminate-mode--compose
+           (format " %s[emacs:%s]" prefix
+                   (if (> (length command) 12)
+                       (substring command 0 12)
+                     command))))
     (force-mode-line-update t)))
 
 (defun llminate-mode--on-end (_reason)
@@ -129,7 +208,9 @@
   (add-hook 'llminate-bridge-emacs-eval-hook    #'llminate-mode--on-emacs-eval)
   (add-hook 'llminate-bridge-end-hook           #'llminate-mode--on-end)
   (add-hook 'llminate-bridge-error-hook         #'llminate-mode--on-error)
-  (add-hook 'llminate-bridge-tool-approval-hook #'llminate-mode--on-approval))
+  (add-hook 'llminate-bridge-tool-approval-hook #'llminate-mode--on-approval)
+  (when (boundp 'llminate-bridge-rate-limit-hook)
+    (add-hook 'llminate-bridge-rate-limit-hook #'llminate-mode--on-rate-limit)))
 
 (defun llminate-mode--unregister-modeline-hooks ()
   "Remove modeline hooks."

@@ -40,6 +40,7 @@
 (defvar llminate-bridge-extra-args)
 (defvar llminate-bridge--state)
 (defvar llminate-bridge--session-id)
+(declare-function llminate-bridge-set-session-id "llminate-bridge")
 (defvar llminate-bridge--model-name)
 (defvar llminate-bridge--accumulated-text)
 (defvar llminate-bridge--response-callback)
@@ -217,7 +218,7 @@ Extracts session_id and model, stores them, and fires start-hook."
         (model (plist-get event :model)))
     (when session-id
       (setq llminate-bridge-gemini--session-id session-id)
-      (setq llminate-bridge--session-id session-id))
+      (llminate-bridge-set-session-id session-id 'gemini-cli))
     (when model
       (setq llminate-bridge--model-name model))
     (run-hooks 'llminate-bridge-start-hook)
@@ -294,7 +295,7 @@ Dispatches based on status field: \"success\" or \"error\"."
     ;; Capture session-id if provided in the result
     (when session-id
       (setq llminate-bridge-gemini--session-id session-id)
-      (setq llminate-bridge--session-id session-id))
+      (llminate-bridge-set-session-id session-id 'gemini-cli))
     (cond
      ((and (stringp status) (string= status "success"))
       ;; End hook

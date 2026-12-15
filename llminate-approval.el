@@ -138,18 +138,27 @@ EVENT is a plist with :tool_name, :description, :input, :request_id."
                   :input input
                   :type 'tool))
       ;; Dispatch to tool-specific preview
-      (cond
-       ((member tool-name '("Edit" "Write" "FileEdit" "FileWrite" "MultiEdit"))
-        (llminate-approval--show-file-edit-preview tool-name input description))
-       ((member tool-name '("Bash" "BashCommand"))
-        (llminate-approval--show-bash-preview input description))
-       ((string= tool-name "EmacsCommand")
-        (llminate-approval--show-emacs-command-preview input description))
-       (t
-        (llminate-approval--show-generic-preview tool-name input description))))))
+      (llminate-approval--show-request tool-name input description))))
 
 ;; Hook into the bridge
 (add-hook 'llminate-bridge-tool-approval-hook #'llminate-approval--handle)
+
+(defun llminate-approval--show-request (tool-name input &optional description)
+  "Display the approval preview appropriate to TOOL-NAME.
+INPUT is the tool's arguments as a plist and DESCRIPTION an optional
+summary.  Factored out of `llminate-approval--handle' so callers that
+build their own request context -- the Claude Code hook and the Codex
+app-server transport -- reuse the same previews rather than duplicating
+the dispatch."
+  (cond
+   ((member tool-name '("Edit" "Write" "FileEdit" "FileWrite" "MultiEdit"))
+    (llminate-approval--show-file-edit-preview tool-name input description))
+   ((member tool-name '("Bash" "BashCommand"))
+    (llminate-approval--show-bash-preview input description))
+   ((equal tool-name "EmacsCommand")
+    (llminate-approval--show-emacs-command-preview input description))
+   (t
+    (llminate-approval--show-generic-preview tool-name input description))))
 
 ;;;; Tool-specific preview displays
 
@@ -384,15 +393,113 @@ INPUT and DESCRIPTION describe the tool call."
         (when win (delete-window win)))))
   (setq llminate-approval--current nil))
 
+;;;; Synchronous entry point for the Claude Code PermissionRequest hook
+;;
+;; The Claude Code backend runs `claude -p', which has no interactive
+;; permission prompt and no Agent SDK host, so a tool call needing approval
+;; is denied with nothing shown.  `llminate-approval--handle' cannot help:
+;; it hangs off `llminate-bridge-tool-approval-hook', a bridge-protocol
+;; event that the stream-json output never emits.
+;;
+;; Claude Code's documented escape hatch is a `PermissionRequest' hook.
+;; The hook script calls the function below over emacsclient, which shows
+;; the same preview UI as the bridge path and blocks until the user answers.
+
+(defcustom llminate-approval-cli-timeout 240
+  "Seconds to wait for an answer to a hook-driven approval request.
+On timeout the request is deferred, not denied, so Claude Code falls back
+to its own permission flow.  Keep this below the `timeout' configured for
+the hook itself, or Claude Code gives up first."
+  :type 'integer
+  :group 'llminate-approval)
+
+(defvar llminate-approval--cli-verdict nil
+  "Verdict for the in-flight `llminate-approval-cli-request'.
+`llminate-approval--respond' sets this to `allow' or `deny'.  nil means
+no answer yet.")
+
+(defun llminate-approval--cli-timeout ()
+  "Release an unanswered hook-driven approval request.
+Leaves `llminate-approval--cli-verdict' nil, so the caller reports
+`defer' rather than inventing a denial."
+  (when (and (null llminate-approval--cli-verdict)
+             (> (recursion-depth) 0))
+    (exit-recursive-edit)))
+
+(defun llminate-approval-cli-request (tool-name input-json &optional description)
+  "Show the approval UI for TOOL-NAME and block until the user answers.
+INPUT-JSON is the tool's input arguments as a JSON string.  DESCRIPTION is
+an optional human-readable summary.
+
+Returns the string \"allow\", \"deny\", or \"defer\".  \"defer\" means no
+decision was made (timed out, or the request was not actionable); the
+caller must then emit no decision so Claude Code's normal permission flow
+applies.  A broken or unanswered prompt must never present itself as a
+deliberate denial."
+  (let ((input (condition-case nil
+                   (let ((json-object-type 'plist)
+                         (json-key-type 'keyword)
+                         (json-array-type 'list))
+                     (json-read-from-string (or input-json "{}")))
+                 (error nil))))
+    (cond
+     ((or (null tool-name) (string-empty-p tool-name)) "defer")
+     ;; Honour the same auto-allow lists the bridge path uses.
+     ((or (member tool-name llminate-approval-auto-allow-tools)
+          (member tool-name llminate-approval--always-allow))
+      "allow")
+     ;; Refuse to nest.  A second `recursive-edit' would stack a level that
+     ;; the answering command can only pop one of.  Defer instead: Claude
+     ;; Code falls back to its own flow rather than the user losing their
+     ;; editor.
+     ;;
+     ;; Test only for a request already in flight.  Do NOT also test
+     ;; `recursion-depth': this function always runs inside an emacsclient
+     ;; eval, which reports depth 1 on its own, so that check would defer
+     ;; every single request.
+     (llminate-approval--current
+      "defer")
+     (t
+      (setq llminate-approval--cli-verdict nil)
+      (setq llminate-approval--current
+            (list :tool-name tool-name
+                  :description description
+                  :input input
+                  :type 'cli))
+      (llminate-approval--show-request tool-name input description)
+      ;; An emacsclient eval has no input focus; without this the user
+      ;; never sees the preview and never gets to answer.
+      (select-frame-set-input-focus (selected-frame))
+      ;; Put the preview in front and give it the selected window, so the
+      ;; buffer-local approval keymap is the one in effect.
+      (let ((buf (get-buffer llminate-approval--preview-buffer-name)))
+        (when buf (pop-to-buffer buf)))
+      ;; Block in a real command loop.  A `sit-for' wait cannot work here:
+      ;; when keyboard input is pending `sit-for' returns immediately
+      ;; *without dispatching* it, so the keys never reach
+      ;; `llminate-approval-approve' and the request stalls until timeout.
+      ;; `recursive-edit' runs the command loop, so the keymap works; the
+      ;; approval actions call `exit-recursive-edit' to release us.
+      (let ((timer (run-at-time llminate-approval-cli-timeout nil
+                                #'llminate-approval--cli-timeout)))
+        (unwind-protect
+            (recursive-edit)
+          (cancel-timer timer)))
+      (pcase llminate-approval--cli-verdict
+        ('allow "allow")
+        ('deny  "deny")
+        (_ (llminate-approval--cleanup) "defer"))))))
+
 ;;;; Approval actions
 
 (defun llminate-approval--respond (approved)
   "Send an approval response and clean up.
 APPROVED is t to approve, nil to deny."
-  (let ((ctx llminate-approval--current))
+  (let* ((ctx llminate-approval--current)
+         (req-type (and ctx (plist-get ctx :type))))
     (unless ctx
       (user-error "No pending approval request"))
-    (let ((req-type (plist-get ctx :type)))
+    (progn
       (cond
        ;; Tool approval from the bridge
        ((eq req-type 'tool)
@@ -407,9 +514,25 @@ APPROVED is t to approve, nil to deny."
           (if approved
               (llminate-emacs-commands--do-execute command args request-id send-fn)
             (funcall send-fn request-id nil
-                     (format "User denied execution of '%s'" command)))))))
+                     (format "User denied execution of '%s'" command)))))
+       ;; Synchronous request from the Claude Code PermissionRequest hook.
+       ;; `llminate-approval-cli-request' is blocked polling this variable.
+       ((eq req-type 'cli)
+        (setq llminate-approval--cli-verdict (if approved 'allow 'deny)))
+       ;; Codex app-server approval.  Answered asynchronously over
+       ;; JSON-RPC, so there is nothing to unblock -- we just hand the
+       ;; decision to the transport's reply function.
+       ((eq req-type 'codex)
+        (let ((request-id (plist-get ctx :request-id))
+              (send-fn    (plist-get ctx :send-fn)))
+          (when send-fn
+            (funcall send-fn request-id (if approved 'approved 'denied)))))))
     (llminate-approval--cleanup)
-    (message "[llminate] %s" (if approved "Approved" "Denied"))))
+    (message "[llminate] %s" (if approved "Approved" "Denied"))
+    ;; A hook-driven request is blocked in `recursive-edit'; release it so
+    ;; `llminate-approval-cli-request' can return the verdict.
+    (when (and (eq req-type 'cli) (> (recursion-depth) 0))
+      (exit-recursive-edit))))
 
 (defun llminate-approval-approve ()
   "Approve the current tool request."
@@ -427,18 +550,29 @@ APPROVED is t to approve, nil to deny."
   (let ((ctx llminate-approval--current))
     (unless ctx
       (user-error "No pending approval request"))
-    (let ((tool-name (plist-get ctx :tool-name))
-          (command   (plist-get ctx :command)))
-      (cond
-       ;; Tool from the bridge
-       (tool-name
-        (push tool-name llminate-approval--always-allow)
-        (message "[llminate] '%s' will be auto-approved this session" tool-name))
-       ;; Emacs command
-       (command
-        (llminate-emacs-commands-upgrade-to-allow command)
-        (message "[llminate] '%s' upgraded to always-allow" command))))
-    (llminate-approval--respond t)))
+    (if (eq (plist-get ctx :type) 'codex)
+        ;; Codex has a first-class `approved_for_session' decision, so let
+        ;; the server own the session cache rather than filtering
+        ;; client-side.
+        (progn
+          (let ((send-fn (plist-get ctx :send-fn)))
+            (when send-fn
+              (funcall send-fn (plist-get ctx :request-id)
+                       'approved-for-session)))
+          (llminate-approval--cleanup)
+          (message "[llminate] Approved for this session"))
+      (let ((tool-name (plist-get ctx :tool-name))
+            (command   (plist-get ctx :command)))
+        (cond
+         ;; Tool from the bridge
+         (tool-name
+          (push tool-name llminate-approval--always-allow)
+          (message "[llminate] '%s' will be auto-approved this session" tool-name))
+         ;; Emacs command
+         (command
+          (llminate-emacs-commands-upgrade-to-allow command)
+          (message "[llminate] '%s' upgraded to always-allow" command))))
+      (llminate-approval--respond t))))
 
 (defun llminate-approval-edit-input ()
   "Edit the input before approving (primarily for Bash commands).

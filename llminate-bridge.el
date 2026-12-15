@@ -125,8 +125,58 @@ MESSAGES is a list of plists, each with :role, :content, :timestamp.")
 (defvar llminate-bridge--line-buffer ""
   "Partial line accumulator for the process filter.")
 
+(defvar llminate-bridge--rate-limit nil
+  "Most recent rate-limit report from the backend, or nil.
+
+A plist with these keys, all optional because backends differ:
+  :status        -- e.g. \"allowed\"
+  :type          -- the limiting window, e.g. \"five_hour\"
+  :resets-at     -- Lisp timestamp when that window resets
+  :overage       -- non-nil when the account is on overage
+  :windows       -- alist of (NAME . (:utilization FLOAT :resets-at TIME))
+
+Read it with `llminate-bridge-rate-limit'.")
+
+(defvar llminate-bridge-rate-limit-hook nil
+  "Hook run with the plist described by `llminate-bridge--rate-limit'.
+Run whenever the backend reports updated usage.")
+
+(defun llminate-bridge-rate-limit ()
+  "Return the latest rate-limit plist reported by the backend, or nil."
+  llminate-bridge--rate-limit)
+
+(defun llminate-bridge-set-rate-limit (info)
+  "Record INFO as the current rate-limit state and notify listeners."
+  (setq llminate-bridge--rate-limit info)
+  (run-hook-with-args 'llminate-bridge-rate-limit-hook info)
+  info)
+
+(defvar llminate-bridge--session-ids nil
+  "Alist of (BACKEND . SESSION-ID) for each backend used this Emacs session.
+
+Session ids are backend-specific: a Claude Code session id is meaningless
+to Codex and vice versa.  A single shared variable let a backend switch
+overwrite the previous backend's id, after which resuming that backend
+either failed or picked up a foreign id.  Use
+`llminate-bridge-session-id' and `llminate-bridge-set-session-id' rather
+than touching this directly.")
+
 (defvar llminate-bridge--session-id nil
-  "Current session ID reported by llminate.")
+  "Session ID for the currently active backend.
+Maintained for backward compatibility with code that reads it directly.
+Prefer the backend-aware `llminate-bridge-session-id' accessor, since
+this variable only tracks whichever backend is active right now.")
+
+(defun llminate-bridge-set-session-id (session-id &optional backend)
+  "Record SESSION-ID for BACKEND, defaulting to the active backend.
+Returns SESSION-ID.  Adapters should pass their own backend symbol
+explicitly so the value lands in the right slot regardless of which
+backend happens to be active when the event arrives."
+  (let ((b (or backend llminate-bridge-backend)))
+    (setf (alist-get b llminate-bridge--session-ids) session-id)
+    (when (eq b llminate-bridge-backend)
+      (setq llminate-bridge--session-id session-id)))
+  session-id)
 
 (defvar llminate-bridge--model-name nil
   "Current model name reported by llminate.")
@@ -225,10 +275,21 @@ Signals an error if the backend is not registered."
       (setq args (append args llminate-bridge-extra-args)))
     args))
 
+(declare-function llminate-session-resume-candidate "llminate-session" (project-dir))
+(declare-function llminate-session-replay-transcript "llminate-session" (session-id))
+
 (defun llminate-bridge-start (&optional project-dir)
   "Start the AI backend subprocess.
 Dispatches to the registered backend based on `llminate-bridge-backend'.
-Optional PROJECT-DIR sets the working directory."
+Optional PROJECT-DIR sets the working directory.
+
+When `llminate-session-auto-resume' (see llminate-session.el) selects a
+recent session for this project and the backend registers a `:resume-fn',
+that session is resumed instead of a fresh one being started, and its
+conversation is replayed into the chat log.  A prefix argument always
+forces a fresh session.  Session policy lives in llminate-session.el;
+this function only dispatches on it, hence the `fboundp' guards -- the
+bridge works with llminate-session.el absent."
   (interactive
    (list (read-directory-name "Project directory: " default-directory)))
   (let* ((dir (or project-dir
@@ -241,7 +302,19 @@ Optional PROJECT-DIR sets the working directory."
     (when (llminate-bridge-running-p)
       (user-error "%s is already running; use `llminate-bridge-stop' first"
                   (plist-get desc :label)))
-    (funcall (plist-get desc :start-fn) dir)))
+    (let ((resume-id (and (not current-prefix-arg)
+                          (fboundp 'llminate-session-resume-candidate)
+                          (llminate-session-resume-candidate dir)))
+          (resume-fn (plist-get desc :resume-fn)))
+      (if (and resume-id resume-fn)
+          (progn
+            (message "[llminate] Resuming session %s (C-u to start fresh)"
+                     resume-id)
+            (funcall resume-fn resume-id dir)
+            (llminate-bridge-set-session-id resume-id)
+            (when (fboundp 'llminate-session-replay-transcript)
+              (llminate-session-replay-transcript resume-id)))
+        (funcall (plist-get desc :start-fn) dir)))))
 
 (defun llminate-bridge--start-llminate (dir)
   "Start the llminate Rust binary as a long-lived subprocess in DIR."
@@ -255,17 +328,28 @@ Optional PROJECT-DIR sets the working directory."
     (setq llminate-bridge--accumulated-text "")
     (setq llminate-bridge--state 'starting)
     (setq llminate-bridge--prompt-queue nil)
-    (setq llminate-bridge--process
-          (make-process
-           :name "llminate"
-           :buffer (get-buffer-create " *llminate-process*")
-           :command (cons llminate-bridge-executable args)
-           :connection-type 'pipe
-           :coding 'utf-8
-           :noquery t
-           :filter #'llminate-bridge--process-filter
-           :sentinel #'llminate-bridge--process-sentinel
-           :stderr (get-buffer-create " *llminate-stderr*")))
+    ;; If the spawn fails -- most commonly because `llminate-bridge-executable'
+    ;; is not on PATH -- the state must go back to `stopped'.  Leaving it at
+    ;; `starting' wedges the whole bridge: `llminate-bridge-running-p' reports
+    ;; "running" for any backend whose running-p is "state is not stopped",
+    ;; so `llminate-bridge-start' then refuses with "already running" and the
+    ;; backend can never be started again in this Emacs session.
+    (condition-case err
+        (setq llminate-bridge--process
+              (make-process
+               :name "llminate"
+               :buffer (get-buffer-create " *llminate-process*")
+               :command (cons llminate-bridge-executable args)
+               :connection-type 'pipe
+               :coding 'utf-8
+               :noquery t
+               :filter #'llminate-bridge--process-filter
+               :sentinel #'llminate-bridge--process-sentinel
+               :stderr (get-buffer-create " *llminate-stderr*")))
+      (error
+       (setq llminate-bridge--process nil)
+       (setq llminate-bridge--state 'stopped)
+       (signal (car err) (cdr err))))
     (message "[llminate] Started (dir: %s)" default-directory)))
 
 (defun llminate-bridge-stop ()
@@ -283,7 +367,9 @@ Optional PROJECT-DIR sets the working directory."
              (process-live-p llminate-bridge--process))
     (delete-process llminate-bridge--process))
   (setq llminate-bridge--process nil)
-  (setq llminate-bridge--session-id nil)
+  ;; Clear only this backend's session id; other backends keep theirs so
+  ;; they can still be resumed after a switch.
+  (llminate-bridge-set-session-id nil)
   (setq llminate-bridge--line-buffer "")
   (message "[llminate] Stopped"))
 
@@ -402,7 +488,7 @@ than the elisp `json-read-from-string')."
 
 (defun llminate-bridge--handle-start (event)
   "Handle a Start EVENT from llminate."
-  (setq llminate-bridge--session-id (plist-get event :session_id))
+  (llminate-bridge-set-session-id (plist-get event :session_id))
   (setq llminate-bridge--model-name (plist-get event :model))
   (setq llminate-bridge--state 'idle)
   (run-hooks 'llminate-bridge-start-hook)
@@ -573,9 +659,11 @@ If the backend is not idle, the prompt is queued."
   "Return the current bridge state as a symbol."
   llminate-bridge--state)
 
-(defun llminate-bridge-session-id ()
-  "Return the current session ID, or nil."
-  llminate-bridge--session-id)
+(defun llminate-bridge-session-id (&optional backend)
+  "Return the session ID for BACKEND, defaulting to the active backend.
+Returns nil when that backend has no session yet."
+  (alist-get (or backend llminate-bridge-backend)
+             llminate-bridge--session-ids))
 
 (defun llminate-bridge-model ()
   "Return the model name reported by llminate, or nil."
@@ -612,6 +700,13 @@ BACKEND is a symbol matching a registered backend name."
       (when was-running
         (llminate-bridge-stop)
         (sit-for 0.3))
+      ;; `llminate-bridge--state' is global but each backend reads it with its
+      ;; own meaning: the Claude adapter treats "not stopped" as running, since
+      ;; it has no long-lived process.  Carrying a stale `starting'/`idle' from
+      ;; the previous backend across the switch makes the new backend look
+      ;; already-running, and `llminate-bridge-start' refuses it.  A backend we
+      ;; are switching away from is not running by definition.
+      (setq llminate-bridge--state 'stopped)
       (setq llminate-bridge-backend backend)
       ;; Call setup on new backend if present
       (let ((new-desc (llminate-bridge--get-backend)))
@@ -635,6 +730,13 @@ Returns a JSON-compatible alist with keys:
          (col (current-column))
          ;; Visible range
          (win (selected-window))
+         ;; `line-number-at-pos' measures in the CURRENT buffer, while
+         ;; `window-start'/`window-end' are positions in the WINDOW's
+         ;; buffer.  When those differ -- the chat panel selected while
+         ;; this runs for the prompt buffer, say -- the position is past
+         ;; the end of this buffer and the whole function signals
+         ;; "Args out of range", taking the prompt send down with it.
+         (win (and win (eq (window-buffer win) (current-buffer)) win))
          (vis-start (when win (line-number-at-pos (window-start win) t)))
          (vis-end (when win (line-number-at-pos (window-end win t) t)))
          ;; Selection
@@ -751,8 +853,23 @@ so the subprocess does not depend on PATH or socket discovery."
          (ec-path (or (executable-find "emacsclient") "emacsclient"))
          ;; Resolve server name for -s flag
          (sock-name (or (bound-and-true-p server-name) "server"))
-         ;; Build the base command with resolved paths
-         (ec-cmd (format "%s -s %s -e" ec-path sock-name)))
+         ;; Build the base command with resolved paths.
+         ;;
+         ;; A bare socket NAME is not enough: emacsclient resolves it against
+         ;; its OWN `server-socket-dir' default ($TMPDIR/emacs$UID/), and the
+         ;; subprocess's $TMPDIR differs from this Emacs process's.  Pass the
+         ;; absolute socket path so the far side needs no discovery.  A TCP
+         ;; server has no filesystem socket at all and needs -f <auth-file>.
+         (ec-cmd
+          (if (bound-and-true-p server-use-tcp)
+              (format "%s -f %s -e" ec-path
+                      (expand-file-name sock-name
+                                        (or (bound-and-true-p server-auth-dir)
+                                            (locate-user-emacs-file "server/"))))
+            (format "%s -s %s -e" ec-path
+                    (if (bound-and-true-p server-socket-dir)
+                        (expand-file-name sock-name server-socket-dir)
+                      sock-name)))))
     (format "\
 # IMPORTANT: Emacs IDE Integration
 
@@ -858,7 +975,14 @@ Full command list: %s"
 Uses the backend's `:enrich-fn' if provided for additional context
 \(e.g., emacsclient instructions for Claude Code).
 Optional CALLBACK is forwarded to `llminate-bridge-send-prompt'."
-  (let* ((ctx (llminate-bridge--collect-editor-context))
+  (let* ((ctx (condition-case err
+                  (llminate-bridge--collect-editor-context)
+                (error
+                 ;; Context is an enrichment.  Failing to gather it must
+                 ;; never mean the prompt goes unsent.
+                 (message "[llminate] Editor context unavailable: %s"
+                          (error-message-string err))
+                 nil)))
          (json-encoding-pretty-print nil)
          (ctx-str (json-encode ctx))
          (desc (llminate-bridge--get-backend))

@@ -44,6 +44,7 @@
 (defvar llminate-bridge-extra-args)
 (defvar llminate-bridge--state)
 (defvar llminate-bridge--session-id)
+(declare-function llminate-bridge-set-session-id "llminate-bridge")
 (defvar llminate-bridge--model-name)
 (defvar llminate-bridge--accumulated-text)
 (defvar llminate-bridge--response-callback)
@@ -190,8 +191,9 @@ Does not spawn a process -- processes are per-turn."
   (setq llminate-bridge--state 'idle)
   (setq llminate-bridge--prompt-queue nil)
   ;; Aider has no session concept -- set a synthetic session-id
-  (setq llminate-bridge--session-id
-        (format "aider-%s" (format-time-string "%Y%m%d%H%M%S")))
+  (llminate-bridge-set-session-id
+   (format "aider-%s" (format-time-string "%Y%m%d%H%M%S"))
+   'aider)
   ;; Fire start and ready hooks immediately -- no process to wait for
   (run-hooks 'llminate-bridge-start-hook)
   (run-hooks 'llminate-bridge-ready-hook)

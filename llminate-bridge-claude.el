@@ -32,6 +32,8 @@
 (defvar llminate-bridge-extra-args)
 (defvar llminate-bridge--state)
 (defvar llminate-bridge--session-id)
+(declare-function llminate-bridge-set-session-id "llminate-bridge")
+(declare-function llminate-bridge-set-rate-limit "llminate-bridge")
 (defvar llminate-bridge--model-name)
 (defvar llminate-bridge--accumulated-text)
 (defvar llminate-bridge--response-callback)
@@ -72,6 +74,97 @@ Each entry is a plist with :type (\"text\" or \"tool_use\"),
 
 ;;;; Process argument construction
 
+;;;; Permission prompt routing
+
+(defcustom llminate-bridge-claude-permission-hook
+  (expand-file-name
+   "llminate-permission-hook.sh"
+   ;; `file-truename' matters: a package installed by symlinking the .el
+   ;; files into ~/.emacs.d/lisp (or any other load-path farm) leaves
+   ;; `load-file-name' pointing at the SYMLINK, whose directory holds no
+   ;; shell script.  Without resolving it the default path names a file
+   ;; that does not exist, the hook is never registered, and approval
+   ;; routing is off with nothing said about it.
+   (file-name-directory (file-truename (or load-file-name
+                                           (buffer-file-name)
+                                           default-directory))))
+  "Path to the Claude Code `PermissionRequest' hook script.
+Set to nil to disable permission-prompt routing, in which case any tool
+call needing approval is denied silently by `claude -p'."
+  :type '(choice file (const nil))
+  :group 'llminate)
+
+(defun llminate-bridge-claude--permission-hook-settings ()
+  "Return inline settings JSON registering the PermissionRequest hook.
+Returns nil when the hook script is unset or not executable.
+
+`claude -p' has no interactive permission prompt and no Agent SDK host, so
+without a hook every tool call that needs approval is denied with nothing
+shown to the user.  `llminate-approval.el' cannot see those requests: it
+listens on `llminate-bridge-tool-approval-hook', which the stream-json
+output never emits.  The hook shells back into this Emacs and renders that
+same UI.
+
+The socket is resolved to an absolute path and passed through the hook's
+environment, because emacsclient resolves a bare socket name against its
+own $TMPDIR rather than this process's."
+  (when (and llminate-bridge-claude-permission-hook
+             (not (file-executable-p llminate-bridge-claude-permission-hook)))
+    ;; Say so.  Silently skipping the hook leaves the user with no approval
+    ;; prompts and no way to tell that from "nothing needed approval":
+    ;; `claude -p' denies unapproved calls without surfacing anything.
+    (display-warning
+     'llminate
+     (format "Permission hook not executable: %s
+Tool calls outside `--allowedTools' and your Claude Code settings will be
+denied with no prompt shown in Emacs."
+             llminate-bridge-claude-permission-hook)
+     :warning))
+  (when (and llminate-bridge-claude-permission-hook
+             (file-executable-p llminate-bridge-claude-permission-hook))
+    (let* ((ec (or (executable-find "emacsclient") "emacsclient"))
+           (sock-name (or (bound-and-true-p server-name) "server"))
+           (sock (if (bound-and-true-p server-socket-dir)
+                     (expand-file-name sock-name server-socket-dir)
+                   sock-name))
+           ;; Env vars are prefixed onto the command string so this works
+           ;; without reaching into how the subprocess is spawned.
+           (cmd (format "LLMINATE_EMACSCLIENT=%s LLMINATE_EMACS_SOCKET=%s %s"
+                        (shell-quote-argument ec)
+                        (shell-quote-argument sock)
+                        (shell-quote-argument
+                         llminate-bridge-claude-permission-hook))))
+      (json-encode
+       `((hooks
+          . ((PermissionRequest
+              . [((hooks . [((type . "command")
+                             (command . ,cmd)
+                             (timeout . 300))]))]))))))))
+
+(defcustom llminate-bridge-claude-stream-partial t
+  "Whether to ask Claude Code for token-level streaming.
+
+With this off, `claude -p --output-format stream-json' emits one
+`assistant' event per message, complete, when the model has finished
+writing it: nothing appears in the chat until the whole reply is done.
+`--include-partial-messages' adds `content_block_delta' events, which
+the adapter already knows how to render, so text appears as it is
+generated.
+
+Measured on a 20-line reply: first text on screen at 1.99s without it,
+1.25s with it, and on a long answer the difference is the entire
+generation time rather than a fixed offset."
+  :type 'boolean
+  :group 'llminate)
+
+(defvar llminate-bridge-claude--streamed-message nil
+  "Non-nil once content_block_* events have delivered the current message.
+
+With `--include-partial-messages' Claude Code sends BOTH the deltas and,
+at the end, the complete `assistant' message.  Rendering both would
+print every reply twice, so the terminal event is skipped when the
+streaming path already emitted the blocks.")
+
 (defun llminate-bridge-claude--build-args ()
   "Build the argument list for a Claude Code subprocess.
 The prompt is not included — it is piped via stdin."
@@ -81,6 +174,14 @@ The prompt is not included — it is piped via stdin."
     ;; Pre-approve emacsclient so Claude Code's permission system
     ;; doesn't block Emacs IDE integration commands
     (setq args (append args (list "--allowedTools" "Bash(*emacsclient*)")))
+    ;; Token-level streaming.  Without this the reply lands in one piece
+    ;; when it is finished, which is the latency you see in the chat.
+    (when llminate-bridge-claude-stream-partial
+      (setq args (append args (list "--include-partial-messages"))))
+    ;; Route permission prompts to the Emacs approval UI.  Without this,
+    ;; anything outside --allowedTools is denied with no prompt shown.
+    (when-let* ((settings (llminate-bridge-claude--permission-hook-settings)))
+      (setq args (append args (list "--settings" settings))))
     ;; Resume previous session if we have one
     (when llminate-bridge-claude--session-id
       (setq args (append args (list "--resume" llminate-bridge-claude--session-id))))
@@ -105,6 +206,7 @@ Does not spawn a process — processes are per-turn."
   (setq llminate-bridge--project-dir (expand-file-name dir))
   (setq llminate-bridge-claude--line-buffer "")
   (setq llminate-bridge-claude--content-blocks (make-vector 0 nil))
+  (setq llminate-bridge-claude--streamed-message nil)
   (setq llminate-bridge--accumulated-text "")
   (setq llminate-bridge--state 'idle)
   (setq llminate-bridge--prompt-queue nil)
@@ -214,6 +316,16 @@ If a process is still running, queue the prompt."
           (llminate-bridge-claude--handle-system event))
          ((string= event-type "assistant")
           (llminate-bridge-claude--handle-assistant event))
+         ;; Claude Code delivers tool RESULTS as `user' events carrying
+         ;; tool_result blocks.  Without this case they were dropped and
+         ;; the UI only ever showed a placeholder.
+         ((string= event-type "user")
+          (llminate-bridge-claude--handle-user event))
+         ;; Usage reporting.  Claude Code emits `rate_limit_event'; the
+         ;; shorter name is accepted too in case the stream uses it.
+         ((or (string= event-type "rate_limit_event")
+              (string= event-type "rate_limit"))
+          (llminate-bridge-claude--handle-rate-limit event))
          ((string= event-type "content_block_start")
           (llminate-bridge-claude--handle-content-block-start event))
          ((string= event-type "content_block_delta")
@@ -249,7 +361,8 @@ Claude Code may wrap content_block_* events inside:
         (llminate-bridge-claude--handle-content-block-delta inner))
        ((string= inner-type "content_block_stop")
         (llminate-bridge-claude--handle-content-block-stop inner))
-       ((string= inner-type "message_start") nil)
+       ((string= inner-type "message_start")
+        (setq llminate-bridge-claude--streamed-message nil))
        ((string= inner-type "message_delta") nil)
        ((string= inner-type "message_stop") nil)
        (t
@@ -268,7 +381,7 @@ Extracts session-id and model from init subtype."
             (model (plist-get event :model)))
         (when session-id
           (setq llminate-bridge-claude--session-id session-id)
-          (setq llminate-bridge--session-id session-id))
+          (llminate-bridge-set-session-id session-id 'claude-code))
         (when model
           (setq llminate-bridge--model-name model))
         (message "[claude-code] Session: %s (model: %s)"
@@ -281,6 +394,12 @@ rather than streaming via content_block_* events.  Extract
 message.content blocks and fire the appropriate hooks."
   (let* ((message (plist-get event :message))
          (content (when message (plist-get message :content))))
+    ;; Already rendered token by token -- emitting it again would double
+    ;; every reply.  Consume the flag: the next message starts clean even
+    ;; if no message_start arrives for it.
+    (when llminate-bridge-claude--streamed-message
+      (setq llminate-bridge-claude--streamed-message nil)
+      (setq content nil))
     (when (listp content)
       (dolist (block content)
         (let ((block-type (plist-get block :type)))
@@ -308,17 +427,100 @@ message.content blocks and fire the appropriate hooks."
               (when llminate-bridge--response-callback
                 (funcall llminate-bridge--response-callback
                          'tool-use (list :name name :id id :input input)))
-              ;; Synthetic tool-result (Claude Code executes internally)
-              (run-hook-with-args 'llminate-bridge-tool-result-hook
-                                  "(tool executed by Claude Code)")
-              (when llminate-bridge--response-callback
-                (funcall llminate-bridge--response-callback
-                         'tool-result "(tool executed by Claude Code)"))))
+              ;; No synthetic result here: the real output arrives in the
+              ;; following `user' event as a tool_result block and is
+              ;; emitted by `llminate-bridge-claude--handle-user'.
+              ))
            (t nil)))))))
+
+(defun llminate-bridge-claude--handle-rate-limit (event)
+  "Handle a `rate_limit_event' EVENT and record the usage it reports.
+
+The payload looks like:
+
+  {\"type\":\"rate_limit_event\",
+   \"rate_limit_info\":{\"status\":\"allowed\",
+                      \"rateLimitType\":\"five_hour\",
+                      \"resetsAt\":1797168000,
+                      \"isUsingOverage\":false,
+                      \"unifiedWindows\":{
+                        \"five_hour\":{\"utilization\":0.14,\"resetsAt\":…},
+                        \"seven_day\":{\"utilization\":0.01,\"resetsAt\":…}}}}
+
+Utilizations are fractions of 1.0.  Epoch seconds are converted to Lisp
+timestamps so callers need not know the wire format."
+  (let* ((info (plist-get event :rate_limit_info))
+         (windows (plist-get info :unifiedWindows))
+         (parsed
+          (when info
+            (list :status    (plist-get info :status)
+                  :type      (plist-get info :rateLimitType)
+                  :resets-at (llminate-bridge-claude--epoch
+                              (plist-get info :resetsAt))
+                  :overage   (plist-get info :isUsingOverage)
+                  :windows
+                  ;; `windows' is a plist of (:five_hour PLIST ...).
+                  (let (acc (rest windows))
+                    (while (and rest (cdr rest))
+                      (let ((name (substring (symbol-name (car rest)) 1))
+                            (w (cadr rest)))
+                        (push (cons name
+                                    (list :utilization (plist-get w :utilization)
+                                          :resets-at (llminate-bridge-claude--epoch
+                                                      (plist-get w :resetsAt))))
+                              acc))
+                      (setq rest (cddr rest)))
+                    (nreverse acc))))))
+    (when parsed
+      (llminate-bridge-set-rate-limit parsed))))
+
+(defun llminate-bridge-claude--epoch (secs)
+  "Convert SECS, epoch seconds, to a Lisp timestamp.  nil passes through."
+  (when (numberp secs) (seconds-to-time secs)))
+
+(defun llminate-bridge-claude--tool-result-text (raw)
+  "Normalize a tool_result RAW content value into a string.
+RAW is either a plain string or an array of content blocks, each
+typically (:type \"text\" :text \"...\")."
+  (cond
+   ((null raw) "")
+   ((stringp raw) raw)
+   ((listp raw)
+    (mapconcat (lambda (block)
+                 (cond ((stringp block) block)
+                       ((and (listp block) (plist-get block :text))
+                        (plist-get block :text))
+                       (t "")))
+               raw ""))
+   (t (format "%s" raw))))
+
+(defun llminate-bridge-claude--handle-user (event)
+  "Handle a `user' EVENT from the Claude Code stream.
+Claude Code reports the OUTPUT of a tool call here, as `tool_result'
+blocks inside `message.content'.  The assistant event announces the
+tool call; this event carries what the tool actually produced, so
+without handling it the UI can only show a placeholder."
+  (let* ((msg (plist-get event :message))
+         (content (and msg (plist-get msg :content))))
+    (when (listp content)
+      (dolist (block content)
+        (when (and (listp block)
+                   (equal (plist-get block :type) "tool_result"))
+          (let* ((text (llminate-bridge-claude--tool-result-text
+                        (plist-get block :content)))
+                 (out (if (plist-get block :is_error)
+                          (concat "[error] " text)
+                        text)))
+            (setq llminate-bridge--state 'streaming)
+            (run-hook-with-args 'llminate-bridge-tool-result-hook out)
+            (when llminate-bridge--response-callback
+              (funcall llminate-bridge--response-callback
+                       'tool-result out))))))))
 
 (defun llminate-bridge-claude--handle-content-block-start (event)
   "Handle a `content_block_start' EVENT.
 Initialize tracking for a new content block (text or tool_use)."
+  (setq llminate-bridge-claude--streamed-message t)
   (let* ((index (plist-get event :index))
          (block (plist-get event :content_block))
          (block-type (plist-get block :type))
@@ -346,6 +548,7 @@ Initialize tracking for a new content block (text or tool_use)."
 (defun llminate-bridge-claude--handle-content-block-delta (event)
   "Handle a `content_block_delta' EVENT.
 Accumulate text or tool input JSON."
+  (setq llminate-bridge-claude--streamed-message t)
   (let* ((index (plist-get event :index))
          (delta (plist-get event :delta))
          (delta-type (plist-get delta :type))
@@ -398,12 +601,9 @@ For tool_use blocks: parse the accumulated JSON, fire tool hooks."
         (when llminate-bridge--response-callback
           (funcall llminate-bridge--response-callback
                    'tool-use (list :name name :id id :input input)))
-        ;; Claude Code executes tools internally — emit synthetic result
-        (run-hook-with-args 'llminate-bridge-tool-result-hook
-                            "(tool executed by Claude Code)")
-        (when llminate-bridge--response-callback
-          (funcall llminate-bridge--response-callback
-                   'tool-result "(tool executed by Claude Code)"))
+        ;; No synthetic result here either: the real tool output arrives
+        ;; in the following `user' event.  See
+        ;; `llminate-bridge-claude--handle-user'.
         ;; Return to streaming state for any subsequent text blocks
         (setq llminate-bridge--state 'streaming)))))
 
@@ -415,16 +615,22 @@ For tool_use blocks: parse the accumulated JSON, fire tool hooks."
     ;; Capture session-id if provided in the result
     (when session-id
       (setq llminate-bridge-claude--session-id session-id)
-      (setq llminate-bridge--session-id session-id))
+      (llminate-bridge-set-session-id session-id 'claude-code))
     (cond
      ((string= subtype "success")
-      ;; End hook
-      (run-hook-with-args 'llminate-bridge-end-hook "complete")
-      (when llminate-bridge--response-callback
-        (funcall llminate-bridge--response-callback 'end text))
-      (setq llminate-bridge--response-callback nil)
-      (setq llminate-bridge--accumulated-text "")
-      (setq llminate-bridge--state 'idle)
+      ;; Settle the state machine BEFORE running the end hooks.  Those
+      ;; hooks re-render the whole reply, which takes long enough that the
+      ;; per-turn `claude' process -- already finished, it just emitted
+      ;; this event -- exits while they run.  Its sentinel then sees state
+      ;; `streaming', concludes the process died mid-answer, and reports
+      ;; "Claude Code process exited unexpectedly: finished" over a turn
+      ;; that completed perfectly normally.
+      (let ((callback llminate-bridge--response-callback))
+        (setq llminate-bridge--response-callback nil)
+        (setq llminate-bridge--accumulated-text "")
+        (setq llminate-bridge--state 'idle)
+        (run-hook-with-args 'llminate-bridge-end-hook "complete")
+        (when callback (funcall callback 'end text)))
       ;; Ready hook — idle between turns
       (run-hooks 'llminate-bridge-ready-hook)
       ;; Drain queued prompts
@@ -458,21 +664,53 @@ For tool_use blocks: parse the accumulated JSON, fire tool hooks."
 
 (defun llminate-bridge-claude--process-sentinel (proc event)
   "Handle process state changes for PROC (Claude Code per-turn process).
-EVENT describes the change.  On unexpected exit during streaming,
-fire error + ready hooks."
-  (let ((status (process-status proc)))
+EVENT describes the change.
+
+Three things have to happen when the process goes away, and only the
+first used to:
+
+1. Flush the line buffer.  The filter only dispatches NEWLINE-TERMINATED
+   lines, so a final `result' that arrives without its newline sits in
+   `llminate-bridge-claude--line-buffer' and is lost -- taking the end of
+   the turn with it.
+
+2. End a turn that is still in flight.  Whatever the reason the process
+   is gone, leaving the state at `streaming' wedges the bridge: the
+   Claude adapter reports \"running\" for any state but `stopped', so
+   `llminate-bridge-start' then refuses with \"already running\" forever.
+
+3. Call it a crash only if it was one.  A per-turn process reaching exit
+   0 is how every normal turn ends."
+  (let ((status (process-status proc))
+        (code (process-exit-status proc)))
     (unless (eq status 'run)
+      ;; 1. Flush whatever is left in the line buffer.
+      (let ((tail (string-trim (or llminate-bridge-claude--line-buffer ""))))
+        (setq llminate-bridge-claude--line-buffer "")
+        (unless (string-empty-p tail)
+          (llminate-bridge-claude--handle-line tail)))
       (setq llminate-bridge-claude--process nil)
-      ;; If we were still streaming, this is an unexpected exit
+      ;; 2 and 3.  If the flush produced the `result', the turn has
+      ;; already ended and the state is `idle' -- nothing to do here.
       (when (memq llminate-bridge--state '(streaming tool-executing))
-        (let ((msg (format "Claude Code process exited unexpectedly: %s"
-                           (string-trim event))))
-          (run-hook-with-args 'llminate-bridge-error-hook msg)
-          (when llminate-bridge--response-callback
-            (funcall llminate-bridge--response-callback 'error msg))
+        (let* ((clean (and (eq status 'exit) (eq code 0)))
+               (msg (unless clean
+                      (format "Claude Code process exited unexpectedly: %s"
+                              (string-trim event))))
+               (callback llminate-bridge--response-callback)
+               (text llminate-bridge--accumulated-text))
           (setq llminate-bridge--response-callback nil)
           (setq llminate-bridge--accumulated-text "")
           (setq llminate-bridge--state 'idle)
+          (if msg
+              (progn
+                (run-hook-with-args 'llminate-bridge-error-hook msg)
+                (when callback (funcall callback 'error msg)))
+            ;; Clean exit, no `result' seen: the turn is over.  Close it
+            ;; the way a result would, so the reply that did arrive is
+            ;; finalised instead of being reported as a failure.
+            (run-hook-with-args 'llminate-bridge-end-hook "complete")
+            (when callback (funcall callback 'end text)))
           (run-hooks 'llminate-bridge-ready-hook)
           ;; Drain queue
           (when llminate-bridge--prompt-queue
@@ -493,6 +731,29 @@ Ensures the Emacs server is running for emacsclient access."
 ;; Declare server-running-p for the setup function
 (declare-function server-running-p "server" (&optional name))
 
+(defun llminate-bridge-claude--resume (session-id dir)
+  "Resume Claude Code SESSION-ID in DIR.
+
+Claude Code spawns one process per turn, so there is nothing to hand a
+flag to at start time: the id must be recorded in
+`llminate-bridge-claude--session-id', which
+`llminate-bridge-claude--build-args' reads when it builds the NEXT
+turn's command line.
+
+The generic fallback in `llminate-session-resume' cannot do this.  It
+binds `llminate-bridge-extra-args' around `llminate-bridge-start', and
+for this backend start spawns nothing, so the binding has unwound long
+before a turn is sent -- the resume silently continued the current
+conversation instead of the requested one."
+  (setq llminate-bridge-claude--session-id session-id)
+  ;; Also publish it through the bridge accessor.  Until the resumed
+  ;; process emits its init event, `llminate-bridge-session-id' would
+  ;; otherwise still name the PREVIOUS conversation -- and that is the id
+  ;; the session save and the transcript export key off, so anything
+  ;; exported in that window would be filed under the wrong session.
+  (llminate-bridge-set-session-id session-id 'claude-code)
+  (llminate-bridge-claude--start dir))
+
 (llminate-bridge-register-backend
  '(:name           claude-code
    :label          "Claude Code CLI"
@@ -502,7 +763,8 @@ Ensures the Emacs server is running for emacsclient access."
    :running-p-fn   llminate-bridge-claude--running-p
    :send-prompt-fn llminate-bridge-claude--send-prompt
    :enrich-fn      llminate-bridge--emacsclient-instructions
-   :setup-fn       llminate-bridge-claude--setup))
+   :setup-fn       llminate-bridge-claude--setup
+   :resume-fn      llminate-bridge-claude--resume))
 
 (provide 'llminate-bridge-claude)
 
