@@ -28,6 +28,7 @@
 (declare-function llminate-session--read-sessions "llminate-session" ())
 (declare-function llminate-session--conversations-dir "llminate-session" ())
 (declare-function llminate-terminal-available-backends "llminate-terminal" ())
+(declare-function llminate-terminal--vterm-module-p "llminate-terminal" ())
 
 (defvar llminate-bridge-backend)
 (defvar llminate-bridge--backend-registry)
@@ -207,12 +208,17 @@ a broken probe is itself a finding."
 
   (llminate-doctor--check "Terminal"
     (let ((backends (ignore-errors (llminate-terminal-available-backends))))
-      (if backends
-          (cons 'ok (format "%s (using %s)" (mapconcat #'symbol-name backends ", ")
+      (cond
+       ((null backends) (cons 'warn "no terminal backend found"))
+       ((and (locate-library "vterm")
+             (fboundp 'llminate-terminal--vterm-module-p)
+             (not (llminate-terminal--vterm-module-p)))
+        (cons 'warn (format "vterm.el is installed but vterm-module.so was never compiled, so it cannot load; using %s. Build it (M-x vterm-module-compile, needs cmake and libvterm) or install vterm from nixpkgs (emacsPackages.vterm ships the module)"
+                            (car backends))))
+       (t (cons 'ok (format "%s (using %s)" (mapconcat #'symbol-name backends ", ")
                             (if (eq (bound-and-true-p llminate-terminal-backend) 'auto)
                                 (car backends)
-                              (bound-and-true-p llminate-terminal-backend))))
-        (cons 'warn "no terminal backend found"))))
+                              (bound-and-true-p llminate-terminal-backend))))))))
 
   (llminate-doctor--check "Stale byte-compiled files"
     ;; A .elc newer than nothing but older than its .el is loaded in

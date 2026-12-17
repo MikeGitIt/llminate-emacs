@@ -98,11 +98,28 @@ environment and your credentials.  Seeing it first is cheap."
 
 ;;;; Backend detection
 
+(defun llminate-terminal--vterm-module-p ()
+  "Return non-nil if vterm's native module has actually been built.
+
+vterm is two parts: vterm.el and a C module, vterm-module.so, compiled
+against libvterm.  A package manager that fetched the sources without
+compiling the module -- straight on a machine without a working build
+toolchain, say -- leaves vterm.el on the load path with its autoloads
+in place.  `locate-library' and `fboundp' then both say vterm is there,
+and the first call to it dies with \"Cannot open load file:
+vterm-module\".  So check for the module itself."
+  (when-let* ((el (locate-library "vterm")))
+    (let ((dir (file-name-directory el)))
+      (or (file-exists-p (expand-file-name "vterm-module.so" dir))
+          (file-exists-p (expand-file-name "vterm-module.dylib" dir))
+          (file-exists-p (expand-file-name "vterm-module.dll" dir))
+          (locate-library "vterm-module")))))
+
 (defun llminate-terminal-available-backends ()
   "Return the terminal backends available in this Emacs, best first."
   (seq-filter (lambda (b)
                 (pcase b
-                  ('vterm  (and (locate-library "vterm") (fboundp 'vterm)))
+                  ('vterm  (and (fboundp 'vterm) (llminate-terminal--vterm-module-p)))
                   ('eat    (and (locate-library "eat") (fboundp 'eat)))
                   ('term   (locate-library "term"))
                   ('eshell (locate-library "eshell"))
@@ -325,9 +342,12 @@ what you saw instead of describing it."
                      (car available)
                    llminate-terminal-backend))
          (buffer (get-buffer (llminate-terminal-buffer-name))))
-    (message "[llminate] Terminal: %s (available: %s) — %s"
+    (message "[llminate] Terminal: %s (available: %s%s) — %s"
              chosen
              (mapconcat #'symbol-name available ", ")
+             (if (and (locate-library "vterm") (not (llminate-terminal--vterm-module-p)))
+                 "; vterm installed but its native module is not compiled"
+               "")
              (if (llminate-terminal--live-p buffer)
                  (format "running in %s" (buffer-name buffer))
                "not started"))))
