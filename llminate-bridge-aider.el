@@ -36,6 +36,9 @@
 
 ;;; Code:
 
+(declare-function llminate-bridge-process-buffer "llminate-bridge" (&optional backend))
+(declare-function llminate-bridge-log-process-output "llminate-bridge" (text &optional backend))
+
 (require 'cl-lib)
 
 ;; Forward declarations -- these are defined in llminate-bridge.el and
@@ -243,7 +246,7 @@ Aider processes one prompt and exits."
       (setq llminate-bridge-aider--process
             (make-process
              :name "aider"
-             :buffer (get-buffer-create " *aider-process*")
+             :buffer (llminate-bridge-process-buffer 'aider)
              :command (cons llminate-bridge-aider-executable args)
              :connection-type 'pipe
              :coding 'utf-8

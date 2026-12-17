@@ -30,6 +30,9 @@
 
 ;;; Code:
 
+(declare-function llminate-bridge-process-buffer "llminate-bridge" (&optional backend))
+(declare-function llminate-bridge-log-process-output "llminate-bridge" (text &optional backend))
+
 (require 'json)
 (require 'cl-lib)
 
@@ -146,7 +149,7 @@ The prompt is passed as a CLI argument to `-p', not via stdin."
       (setq llminate-bridge-gemini--process
             (make-process
              :name "gemini-cli"
-             :buffer (get-buffer-create " *gemini-cli-process*")
+             :buffer (llminate-bridge-process-buffer 'gemini-cli)
              :command (cons llminate-bridge-gemini-executable args)
              :connection-type 'pipe
              :coding 'utf-8

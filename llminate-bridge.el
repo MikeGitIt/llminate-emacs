@@ -199,6 +199,77 @@ Called with (TYPE DATA) where TYPE is `message', `end', or `error'.")
 (defvar llminate-bridge--project-dir nil
   "The project directory for the current llminate session.")
 
+(defcustom llminate-bridge-process-log-max 200000
+  "Characters of backend process output to keep in the log buffer.
+Trimmed from the front when exceeded.  nil keeps everything."
+  :type '(choice integer (const :tag "Unlimited" nil))
+  :group 'llminate-bridge)
+
+(define-derived-mode llminate-process-log-mode special-mode "llminate Log"
+  "Read-only log of raw traffic with the backend process.
+
+Deliberately NOT a comint buffer.  The process\'s stdin is the protocol
+channel -- prompts for Claude Code, JSON-RPC for the Codex app-server --
+so a buffer you could type into would corrupt the conversation rather
+than drive it.  This is for seeing what the backend actually sent and
+what it printed to stderr."
+  (setq-local truncate-lines t)
+  (setq-local buffer-read-only t))
+
+(defun llminate-bridge-process-buffer (&optional backend)
+  "Return the log buffer for BACKEND, defaulting to the active one.
+
+Visible on purpose.  These buffers used to be named with a leading space
+\(` *claude-code-process*\'), which hides them from `C-x b', ibuffer and
+`list-buffers' -- so when a backend misbehaved there was nothing to look
+at."
+  (let* ((name (format "*llminate Process: %s*"
+                       (or backend llminate-bridge-backend)))
+         (buf (get-buffer name)))
+    (or buf
+        (with-current-buffer (get-buffer-create name)
+          (llminate-process-log-mode)
+          (current-buffer)))))
+
+(defun llminate-bridge-process-stderr-buffer (&optional backend)
+  "Return the stderr buffer for BACKEND, defaulting to the active one."
+  (let* ((name (format "*llminate Stderr: %s*"
+                       (or backend llminate-bridge-backend)))
+         (buf (get-buffer name)))
+    (or buf
+        (with-current-buffer (get-buffer-create name)
+          (llminate-process-log-mode)
+          (current-buffer)))))
+
+(defun llminate-bridge-log-process-output (text &optional backend)
+  "Append TEXT to BACKEND\='s process log, trimming to the size cap."
+  (when (and text (not (string-empty-p text)))
+    (with-current-buffer (llminate-bridge-process-buffer backend)
+      (let ((inhibit-read-only t)
+            (at-end (= (point) (point-max))))
+        (save-excursion
+          (goto-char (point-max))
+          (insert text))
+        (when (and llminate-bridge-process-log-max
+                   (> (buffer-size) llminate-bridge-process-log-max))
+          (save-excursion
+            (goto-char (- (point-max) llminate-bridge-process-log-max))
+            (forward-line 1)
+            (delete-region (point-min) (point))))
+        (when at-end (goto-char (point-max)))))))
+
+;;;###autoload
+(defun llminate-show-process-log (&optional backend)
+  "Show the raw process log for BACKEND, defaulting to the active one."
+  (interactive)
+  (pop-to-buffer (llminate-bridge-process-buffer backend)))
+
+;;;###autoload
+(defun llminate-show-process-stderr (&optional backend)
+  "Show BACKEND\='s stderr buffer, defaulting to the active one."
+  (interactive)
+  (pop-to-buffer (llminate-bridge-process-stderr-buffer backend)))
+
 ;;;; Backend registry
 
 (defvar llminate-bridge--backend-registry nil
@@ -338,14 +409,14 @@ bridge works with llminate-session.el absent."
         (setq llminate-bridge--process
               (make-process
                :name "llminate"
-               :buffer (get-buffer-create " *llminate-process*")
+               :buffer (llminate-bridge-process-buffer 'llminate)
                :command (cons llminate-bridge-executable args)
                :connection-type 'pipe
                :coding 'utf-8
                :noquery t
                :filter #'llminate-bridge--process-filter
                :sentinel #'llminate-bridge--process-sentinel
-               :stderr (get-buffer-create " *llminate-stderr*")))
+               :stderr (llminate-bridge-process-stderr-buffer 'llminate)))
       (error
        (setq llminate-bridge--process nil)
        (setq llminate-bridge--state 'stopped)

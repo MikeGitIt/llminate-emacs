@@ -36,6 +36,9 @@
 
 ;;; Code:
 
+(declare-function llminate-bridge-process-buffer "llminate-bridge" (&optional backend))
+(declare-function llminate-bridge-log-process-output "llminate-bridge" (text &optional backend))
+
 (require 'json)
 (require 'cl-lib)
 
@@ -174,7 +177,7 @@ The prompt is piped via stdin then EOF is sent."
       (setq llminate-bridge-codex--process
             (make-process
              :name "codex-cli"
-             :buffer (get-buffer-create " *codex-cli-process*")
+             :buffer (llminate-bridge-process-buffer 'codex-cli)
              :command (cons llminate-bridge-codex-executable args)
              :connection-type 'pipe
              :coding 'utf-8
@@ -842,7 +845,7 @@ DECISION is one of the symbols `approved', `approved-for-session',
     (setq llminate-bridge-codex--as-process
           (make-process
            :name "codex-app-server"
-           :buffer (get-buffer-create " *codex-app-server*")
+           :buffer (llminate-bridge-process-buffer 'codex-cli)
            :command (list llminate-bridge-codex-executable "app-server" "--stdio")
            :connection-type 'pipe
            :coding 'utf-8

@@ -18,6 +18,7 @@
 ;;  - Tool approval interface with diff preview (ediff)
 ;;  - Whitelisted Emacs command execution from AI
 ;;  - Session persistence and resume
+;;  - Buffers kept in step with the files the agent edits
 ;;  - Copilot-style ghost text code completion
 ;;
 ;; Quick start:
@@ -43,6 +44,7 @@
 (require 'llminate-approval)
 (require 'llminate-emacs-commands)
 (require 'llminate-session)
+(require 'llminate-revert)
 (require 'llminate-mode)
 
 ;; Optional — loaded only if the completion server binary exists

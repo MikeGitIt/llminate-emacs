@@ -21,6 +21,9 @@
 
 ;;; Code:
 
+(declare-function llminate-bridge-process-buffer "llminate-bridge" (&optional backend))
+(declare-function llminate-bridge-log-process-output "llminate-bridge" (text &optional backend))
+
 (require 'json)
 (require 'cl-lib)
 
@@ -295,7 +298,7 @@ If a process is still running, queue the prompt."
       (setq llminate-bridge-claude--process
             (make-process
              :name "claude-code"
-             :buffer (get-buffer-create " *claude-code-process*")
+             :buffer (llminate-bridge-process-buffer 'claude-code)
              :command (cons llminate-bridge-claude-executable args)
              :connection-type 'pipe
              :coding 'utf-8
@@ -309,15 +312,14 @@ If a process is still running, queue the prompt."
 
 ;;;; Process filter (NDJSON parsing)
 
-(defun llminate-bridge-claude--process-filter (proc output)
+(defun llminate-bridge-claude--process-filter (_proc output)
   "Accumulate OUTPUT from PROC and dispatch complete NDJSON lines."
-  ;; Debug: optionally write raw output
-  (when llminate-bridge-debug-process-output
-    (when-let* ((buf (process-buffer proc)))
-      (when (buffer-live-p buf)
-        (with-current-buffer buf
-          (goto-char (point-max))
-          (insert output)))))
+  ;; Always keep the raw traffic, capped by
+  ;; `llminate-bridge-process-log-max'.  Gating this on a debug flag
+  ;; meant that by the time something looked wrong the evidence had
+  ;; never been recorded -- you had to turn the flag on and hope it
+  ;; happened again.
+  (llminate-bridge-log-process-output output 'claude-code)
   ;; Accumulate
   (setq llminate-bridge-claude--line-buffer
         (concat llminate-bridge-claude--line-buffer output))

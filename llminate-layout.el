@@ -45,6 +45,36 @@
 (defvar llminate-layout--saved-register ?L
   "Register character used to save/restore the window configuration.")
 
+(defun llminate-display-panel (buffer alist)
+  "Display BUFFER as an llminate panel described by ALIST.
+
+Goes through `display-buffer' rather than calling
+`display-buffer-in-side-window' directly, because `display-buffer-alist'
+is consulted BEFORE the action passed here.  That is what lets you move,
+resize or suppress llminate windows the same way you control every other
+package\'s, instead of being stuck with the side windows this package
+happens to prefer.  Match on the buffer names \"*llminate Chat*\",
+\"*llminate Prompt*\", \"*llminate Activity*\" and \"*llminate
+Approval*\".
+
+ALIST is the default, used unchanged when nothing in
+`display-buffer-alist' matches."
+  (display-buffer buffer (cons 'display-buffer-in-side-window alist)))
+
+(defun llminate-quit-panel (name)
+  "Remove the window showing buffer NAME, if there is one.
+
+`delete-window' is only safe for a window this package put there.  Now
+that `display-buffer-alist' can place a panel anywhere, it may be the
+frame\'s only window -- deleting that signals \"Attempt to delete main
+window of frame\".  A side window is deleted; anything else is quit,
+which restores whatever the window was showing before."
+  (when-let* ((win (get-buffer-window name)))
+    (if (window-parameter win 'window-side)
+        (when (window-deletable-p win)
+          (delete-window win))
+      (quit-window nil win))))
+
 ;;;; Activity buffer
 
 (defvar llminate-layout--activity-max-entries 500
@@ -216,7 +246,7 @@ Layout:
   ;; cursor out of it into whatever window Emacs picked.
   ;;
   ;; Chat log — right side
-  (display-buffer-in-side-window
+  (llminate-display-panel
    (llminate-chat--log-buffer)
    `((side . right)
      (window-width . ,llminate-layout-chat-width)
@@ -224,7 +254,7 @@ Layout:
      (dedicated . side)
      (window-parameters . ((no-delete-other-windows . t)))))
   ;; Activity log — bottom left
-  (display-buffer-in-side-window
+  (llminate-display-panel
    (llminate-layout--activity-buffer)
    `((side . bottom)
      (window-height . ,llminate-layout-activity-height)
@@ -232,7 +262,7 @@ Layout:
      (dedicated . side)
      (window-parameters . ((no-delete-other-windows . t)))))
   ;; Prompt input — bottom right
-  (display-buffer-in-side-window
+  (llminate-display-panel
    (llminate-chat--prompt-buffer)
    `((side . bottom)
      (window-height . ,llminate-layout-prompt-height)
@@ -251,8 +281,7 @@ Layout:
   (dolist (name '("*llminate Chat*"
                   "*llminate Prompt*"
                   "*llminate Activity*"))
-    (when-let* ((win (get-buffer-window name)))
-      (delete-window win))))
+    (llminate-quit-panel name)))
 
 ;;;; Toggle
 

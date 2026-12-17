@@ -26,6 +26,8 @@
 
 ;;; Code:
 
+(declare-function llminate-display-panel "llminate-layout" (buffer alist))
+
 (require 'cl-lib)
 (require 'json)
 (require 'ediff)
@@ -367,7 +369,7 @@ INPUT and DESCRIPTION describe the tool call."
 (defun llminate-approval--display-preview (buf)
   "Display the preview BUF in a popup window and select it."
   (plist-put llminate-approval--current :preview-buffer buf)
-  (let ((win (display-buffer-in-side-window
+  (let ((win (llminate-display-panel
               buf
               '((side . bottom)
                 (window-height . 0.35)

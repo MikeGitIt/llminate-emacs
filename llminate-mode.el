@@ -389,6 +389,8 @@ If a region is already active, fixes the selected region."
 
 ;;;; Keymap
 
+(declare-function llminate-revert-sweep "llminate-revert" ())
+
 (defvar llminate-mode-map
   (let ((map (make-sparse-keymap))
         (prefix (make-sparse-keymap)))
@@ -406,6 +408,8 @@ If a region is already active, fixes the selected region."
     (define-key prefix (kbd "w") #'llminate-emacs-commands-list)
     (define-key prefix (kbd "m") #'llminate-chat-set-render-backend)
     (define-key prefix (kbd "b") #'llminate-bridge-switch-backend)
+    (define-key prefix (kbd "v") #'llminate-revert-sweep)
+    (define-key prefix (kbd "p") #'llminate-show-process-log)
     (define-key map (kbd "C-c q") prefix)
     map)
   "Keymap for `llminate-mode'.  All bindings under C-c q.")

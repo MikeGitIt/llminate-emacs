@@ -15,6 +15,9 @@
 
 ;;; Code:
 
+(declare-function llminate-display-panel "llminate-layout" (buffer alist))
+(declare-function llminate-quit-panel "llminate-layout" (name))
+
 (require 'cl-lib)
 ;; For `diff-added' / `diff-removed' / `diff-hunk-header', used to face
 ;; the inline diffs shown for file-editing tool calls.
@@ -782,12 +785,22 @@ Called from a short timer to batch rapid streaming updates.
 Moves point and lets redisplay scroll, rather than calling `recenter',
 which repositions the whole window on every batch and is what made
 streamed text jump instead of scroll.  `scroll-conservatively' is set
-buffer-locally by `llminate-chat-mode' so the scroll stays line by line."
+buffer-locally by `llminate-chat-mode' so the scroll stays line by line.
+
+`point-max' MUST be read with the chat buffer current.  This runs from a
+timer and from the tail of `llminate-chat--end-assistant-turn', so the
+current buffer is whatever the reader happens to be sitting in -- usually
+*llminate Prompt*.  Reading `point-max' there yields that buffer's size
+and applies it as a position in the chat buffer, which jumps the view to
+a character a few hundred in: the \"chat buffer scrolls back to the top\"
+bug.  The buffer's own point stays at the tail, so clicking in the window
+snapped straight back to the bottom."
   (setq llminate-chat--scroll-timer nil)
   (let* ((buf (llminate-chat--log-buffer))
          (win (get-buffer-window buf)))
-    (when (and win (window-live-p win))
-      (set-window-point win (point-max)))))
+    (when (and (buffer-live-p buf) win (window-live-p win))
+      (with-current-buffer buf
+        (set-window-point win (point-max))))))
 
 (defun llminate-chat--end-assistant-turn ()
   "Finalize the current streaming assistant turn.
@@ -881,14 +894,14 @@ timestamp + separator, and cleans up markers."
   (let ((log-buf (llminate-chat--log-buffer))
         (prompt-buf (llminate-chat--prompt-buffer)))
     ;; Chat log on the right
-    (display-buffer-in-side-window
+    (llminate-display-panel
      log-buf
      `((side . right)
        (window-width . ,llminate-chat-log-width)
        (slot . 0)
        (window-parameters . ((no-delete-other-windows . t)))))
     ;; Prompt at the bottom
-    (display-buffer-in-side-window
+    (llminate-display-panel
      prompt-buf
      `((side . bottom)
        (window-height . ,llminate-chat-prompt-height)
@@ -903,8 +916,7 @@ timestamp + separator, and cleans up markers."
   "Hide the llminate chat panels."
   (interactive)
   (dolist (name '("*llminate Chat*" "*llminate Prompt*"))
-    (when-let* ((win (get-buffer-window name)))
-      (delete-window win))))
+    (llminate-quit-panel name)))
 
 (defun llminate-chat-toggle ()
   "Toggle the chat panel visibility."
