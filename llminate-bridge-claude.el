@@ -76,70 +76,100 @@ Each entry is a plist with :type (\"text\" or \"tool_use\"),
 
 ;;;; Permission prompt routing
 
-(defcustom llminate-bridge-claude-permission-hook
+(defcustom llminate-bridge-claude-permission-mcp
   (expand-file-name
-   "llminate-permission-hook.sh"
+   "llminate-permission-mcp.py"
    ;; `file-truename' matters: a package installed by symlinking the .el
    ;; files into ~/.emacs.d/lisp (or any other load-path farm) leaves
    ;; `load-file-name' pointing at the SYMLINK, whose directory holds no
-   ;; shell script.  Without resolving it the default path names a file
-   ;; that does not exist, the hook is never registered, and approval
-   ;; routing is off with nothing said about it.
+   ;; script.  Without resolving it the default path names a file that does
+   ;; not exist, the prompt tool is never registered, and approval routing
+   ;; is off with nothing said about it.
    (file-name-directory (file-truename (or load-file-name
                                            (buffer-file-name)
                                            default-directory))))
-  "Path to the Claude Code `PermissionRequest' hook script.
+  "Path to the llminate permission-prompt MCP server script.
 Set to nil to disable permission-prompt routing, in which case any tool
 call needing approval is denied silently by `claude -p'."
   :type '(choice file (const nil))
   :group 'llminate)
 
-(defun llminate-bridge-claude--permission-hook-settings ()
-  "Return inline settings JSON registering the PermissionRequest hook.
-Returns nil when the hook script is unset or not executable.
+(defcustom llminate-bridge-claude-python (or (executable-find "python3")
+                                             "python3")
+  "Interpreter used to run `llminate-bridge-claude-permission-mcp'.
+The server is dependency-free and runs under any Python 3."
+  :type 'string
+  :group 'llminate)
 
-`claude -p' has no interactive permission prompt and no Agent SDK host, so
-without a hook every tool call that needs approval is denied with nothing
-shown to the user.  `llminate-approval.el' cannot see those requests: it
-listens on `llminate-bridge-tool-approval-hook', which the stream-json
-output never emits.  The hook shells back into this Emacs and renders that
-same UI.
+(defvar llminate-bridge-claude-permission-hook nil
+  "Obsolete.  Path to a Claude Code `PermissionRequest' hook script.
 
-The socket is resolved to an absolute path and passed through the hook's
-environment, because emacsclient resolves a bare socket name against its
-own $TMPDIR rather than this process's."
-  (when (and llminate-bridge-claude-permission-hook
-             (not (file-executable-p llminate-bridge-claude-permission-hook)))
-    ;; Say so.  Silently skipping the hook leaves the user with no approval
-    ;; prompts and no way to tell that from "nothing needed approval":
-    ;; `claude -p' denies unapproved calls without surfacing anything.
-    (display-warning
-     'llminate
-     (format "Permission hook not executable: %s
+No longer used, and deliberately so: a PermissionRequest hook cannot
+approve a tool call under `claude -p'.  Verified against Claude Code
+2.1.260, it fails twice over.  The hook does not run at all unless
+`--permission-prompts' is `none' (the default `host' routes the prompt
+past it), and when it does run its approval is discarded -- tested with
+`decision'/`reason' (the documented spelling),
+`permissionDecision'/`permissionDecisionReason', `behavior', and a
+top-level `decision'; every one was denied.
+
+Approval now goes through `llminate-bridge-claude-permission-mcp', which
+the CLI consults as its `--permission-prompt-tool'.")
+
+(make-obsolete-variable 'llminate-bridge-claude-permission-hook
+                        'llminate-bridge-claude-permission-mcp
+                        "llminate 0.2")
+
+(defun llminate-bridge-claude--emacs-socket ()
+  "Return the absolute path to this Emacs's server socket.
+emacsclient resolves a bare socket name against its OWN $TMPDIR, which is
+not this process's, so the full path has to be handed over explicitly."
+  (let ((name (or (bound-and-true-p server-name) "server")))
+    (if (bound-and-true-p server-socket-dir)
+        (expand-file-name name server-socket-dir)
+      name)))
+
+(defun llminate-bridge-claude--permission-prompt-args ()
+  "Return CLI args routing permission prompts to the Emacs approval UI.
+Returns nil when the MCP server script is unset or missing.
+
+`claude -p' has no interactive permission prompt, so without this every
+tool call needing approval is denied with nothing shown to the user.
+`llminate-approval.el' cannot see those requests on its own: it listens on
+`llminate-bridge-tool-approval-hook', which the stream-json output never
+emits.  The MCP server shells back into this Emacs and renders that same
+UI, blocking until the user answers.
+
+A `PermissionRequest' hook is the wrong tool for this and is not used --
+see `llminate-bridge-claude-permission-hook' for what was measured."
+  (let ((script llminate-bridge-claude-permission-mcp))
+    (when (and script (not (file-readable-p script)))
+      ;; Say so.  Silently skipping this leaves the user with no approval
+      ;; prompts and no way to tell that apart from "nothing needed
+      ;; approval": `claude -p' denies unapproved calls without surfacing
+      ;; anything at all.
+      (display-warning
+       'llminate
+       (format "Permission prompt server not found: %s
 Tool calls outside `--allowedTools' and your Claude Code settings will be
 denied with no prompt shown in Emacs."
-             llminate-bridge-claude-permission-hook)
-     :warning))
-  (when (and llminate-bridge-claude-permission-hook
-             (file-executable-p llminate-bridge-claude-permission-hook))
-    (let* ((ec (or (executable-find "emacsclient") "emacsclient"))
-           (sock-name (or (bound-and-true-p server-name) "server"))
-           (sock (if (bound-and-true-p server-socket-dir)
-                     (expand-file-name sock-name server-socket-dir)
-                   sock-name))
-           ;; Env vars are prefixed onto the command string so this works
-           ;; without reaching into how the subprocess is spawned.
-           (cmd (format "LLMINATE_EMACSCLIENT=%s LLMINATE_EMACS_SOCKET=%s %s"
-                        (shell-quote-argument ec)
-                        (shell-quote-argument sock)
-                        (shell-quote-argument
-                         llminate-bridge-claude-permission-hook))))
-      (json-encode
-       `((hooks
-          . ((PermissionRequest
-              . [((hooks . [((type . "command")
-                             (command . ,cmd)
-                             (timeout . 300))]))]))))))))
+               script)
+       :warning))
+    (when (and script (file-readable-p script))
+      (list "--mcp-config"
+            (json-encode
+             `((mcpServers
+                . ((llminate
+                    . ((type . "stdio")
+                       (command . ,llminate-bridge-claude-python)
+                       (args . [,script])
+                       (env . ((LLMINATE_EMACSCLIENT
+                                . ,(or (executable-find "emacsclient")
+                                       "emacsclient"))
+                               (LLMINATE_EMACS_SOCKET
+                                . ,(llminate-bridge-claude--emacs-socket))))))))))
+            ;; mcp__<server>__<tool>, matching the names the server reports.
+            "--permission-prompt-tool" "mcp__llminate__approve"))))
 
 (defcustom llminate-bridge-claude-stream-partial t
   "Whether to ask Claude Code for token-level streaming.
@@ -180,8 +210,8 @@ The prompt is not included — it is piped via stdin."
       (setq args (append args (list "--include-partial-messages"))))
     ;; Route permission prompts to the Emacs approval UI.  Without this,
     ;; anything outside --allowedTools is denied with no prompt shown.
-    (when-let* ((settings (llminate-bridge-claude--permission-hook-settings)))
-      (setq args (append args (list "--settings" settings))))
+    (when-let* ((prompt-args (llminate-bridge-claude--permission-prompt-args)))
+      (setq args (append args prompt-args)))
     ;; Resume previous session if we have one
     (when llminate-bridge-claude--session-id
       (setq args (append args (list "--resume" llminate-bridge-claude--session-id))))

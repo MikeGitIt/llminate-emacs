@@ -27,6 +27,14 @@
 
 set -uo pipefail
 
+# Diagnostic trace.  Every exit path below is a silent `defer' by design, so
+# without this there is no way to tell "Claude Code never called the hook"
+# apart from "the hook ran and bailed out".  Set LLMINATE_HOOK_LOG to a path
+# to record invocations; unset, this costs nothing.
+HOOK_LOG="${LLMINATE_HOOK_LOG:-}"
+hooklog() { [ -n "$HOOK_LOG" ] && printf '%s %s\n' "$(date +%H:%M:%S)" "$*" >>"$HOOK_LOG" 2>/dev/null; return 0; }
+hooklog "invoked pid=$$"
+
 EMACSCLIENT="${LLMINATE_EMACSCLIENT:-emacsclient}"
 SOCKET="${LLMINATE_EMACS_SOCKET:-}"
 
@@ -51,15 +59,31 @@ verdict=$("$EMACSCLIENT" -s "$SOCKET" -e \
   "(llminate-approval-cli-request \"$(esc "$tool_name")\" \"$(esc "$tool_input")\" \"$(esc "$description")\")" \
   2>/dev/null | tr -d '"' | tr -d '\n')
 
+# The PermissionRequest schema is `decision'/`reason'.  NOT
+# `permissionDecision'/`permissionDecisionReason' -- those belong to
+# PreToolUse, and PermissionRequest silently ignores them, so an approval
+# the user actually gave in Emacs comes back as an automatic denial.
 case "$verdict" in
   allow)
-    jq -n '{hookSpecificOutput:{hookEventName:"PermissionRequest",permissionDecision:"allow",permissionDecisionReason:"Approved in Emacs"}}'
+    hooklog "verdict=allow"
+    jq -n '{hookSpecificOutput:{hookEventName:"PermissionRequest",decision:"allow",reason:"Approved in Emacs"}}'
     ;;
   deny)
-    jq -n '{hookSpecificOutput:{hookEventName:"PermissionRequest",permissionDecision:"deny",permissionDecisionReason:"Denied in Emacs"}}'
+    hooklog "verdict=deny"
+    jq -n '{hookSpecificOutput:{hookEventName:"PermissionRequest",decision:"deny",reason:"Denied in Emacs"}}'
     ;;
   *)
     # "defer", empty (Emacs unreachable), or anything unrecognised.
+    #
+    # NOTE: the bridge runs the CLI with `--permission-prompts none', which
+    # is what makes this hook fire at all (with the default `host', the CLI
+    # routes the prompt to an SDK host that llminate does not provide, and
+    # never consults the hook).  The trade-off is that emitting no decision
+    # no longer falls back to an interactive prompt -- there isn't one --
+    # so the request is denied.  Still the right failure mode: a deliberate
+    # denial here would be indistinguishable from the user's own choice,
+    # and the denial is at least reported rather than silently applied.
+    hooklog "verdict=defer (no decision emitted)"
     ;;
 esac
 
