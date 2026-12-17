@@ -17,6 +17,7 @@
 
 (declare-function llminate-chat-nav-linkify-region "llminate-chat-nav" (beg end))
 (defvar savehist-additional-variables)
+(declare-function llminate-context-preamble "llminate-context" ())
 (declare-function llminate-chat-nav--error-positions "llminate-chat-nav" ())
 
 (declare-function llminate-display-panel "llminate-layout" (buffer alist))
@@ -976,8 +977,13 @@ work that never happened."
   "Read the prompt buffer, send to llminate, display the conversation."
   (interactive)
   (let* ((prompt-buf (llminate-chat--prompt-buffer))
-         (prompt (with-current-buffer prompt-buf
-                   (string-trim (buffer-string)))))
+         (typed (with-current-buffer prompt-buf
+                  (string-trim (buffer-string))))
+         ;; Buffers and files attached with `llminate-attach-*' ride along
+         ;; with this one prompt and are then consumed.
+         (attached (when (fboundp 'llminate-context-preamble)
+                     (llminate-context-preamble)))
+         (prompt (if attached (concat attached "\n" typed) typed)))
     (when (string-empty-p prompt)
       (user-error "Empty prompt"))
     ;; Save to history

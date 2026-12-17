@@ -226,6 +226,12 @@ All keybindings are under the `C-c q` prefix:
 | `C-c q w` | `llminate-emacs-commands-list`   | List allowed Emacs commands              |
 | `C-c q m` | `llminate-chat-set-render-backend` | Switch markdown render backend         |
 | `C-c q b` | `llminate-bridge-switch-backend` | Switch between registered backends       |
+| `C-c q a` | `llminate-ask-about-region`      | Ask your own question about the region/defun |
+| `C-c q B` | `llminate-send-buffer`           | Send the whole buffer                    |
+| `C-c q A` | `llminate-attach-buffer`         | Attach a buffer to the next prompt       |
+| `C-c q k` | `llminate-context-show`          | List/drop pending attachments            |
+| `C-c q P` | `llminate-apply-last-code-block` | Apply the reply's code to region or point |
+| `C-c q x` | `llminate-send-compilation-errors` | Send the last compile output           |
 | `C-c q t` | `llminate-terminal`              | Project terminal in a panel              |
 | `C-c q T` | `llminate-terminal-run-last-command` | Re-run the agent's last shell command |
 | `C-c q y` | `llminate-terminal-to-prompt`    | Capture terminal output into the prompt  |
@@ -247,6 +253,36 @@ All keybindings are under the `C-c q` prefix:
 | `w` / `o`   | Copy / open the code block or tool output at point       |
 | `g`         | Re-render the conversation and relink file references    |
 | `C-c @ ...` | Outline folding, a turn at a time                        |
+
+### Sending code, and getting it back
+
+Region and buffer commands carry **provenance** -- the file and the line
+range -- not just the text:
+
+```
+llminate-revert.el lines 77-83 (emacs-lisp-mode):
+```elisp
+(defun llminate-revert--stale-p (buffer)
+  ...
+```
+```
+
+That is what lets "fix this" become an edit to those lines rather than a block
+of code you paste back by hand. When the agent does reply with a block,
+`C-c q P` (`llminate-apply-last-code-block`) puts it over the active region, or
+at point if there is no region; it confirms before replacing and undo reverses
+it like any other edit.
+
+`C-c q a` asks your own question about the region, or about the enclosing
+function when nothing is selected (tree-sitter picks the unit, and it is
+briefly highlighted so you can see what was chosen).
+
+Attachments gather several things into one question:
+`llminate-attach-buffer`, `llminate-attach-file`, `llminate-attach-region` and
+`llminate-attach-dired-marked` (everything marked in a dired buffer). `C-c q k`
+lists what is pending and drops any of it. Attachments are consumed by the next
+prompt rather than accumulating across the conversation, and anything over
+`llminate-context-max-attachment-chars` is truncated with a note saying so.
 
 ### Terminal
 

@@ -226,52 +226,50 @@ is on the tooltip."
 ;;;; Interactive commands wired to keybindings
 
 (defun llminate-explain-region (beg end)
-  "Send the region between BEG and END to llminate for explanation."
+  "Send the region between BEG and END to llminate for explanation.
+
+Delegates to `llminate-send-region', which attaches the file and line
+numbers.  Sending the text alone let the agent describe the code but
+never edit it, having no idea where it came from."
   (interactive "r")
-  (let ((text (buffer-substring-no-properties beg end))
-        (lang (or (when (boundp 'llminate-completion--mode-language-alist)
-                    (alist-get major-mode llminate-completion--mode-language-alist))
-                  (symbol-name major-mode))))
-    (llminate-bridge-ensure-running)
-    (llminate-chat-show)
-    (let ((prompt (format "Explain this %s code:\n\n```%s\n%s\n```" lang lang text)))
-      ;; Insert into prompt buffer and send
-      (with-current-buffer (llminate-chat--prompt-buffer)
-        (erase-buffer)
-        (insert prompt))
-      (llminate-chat-send))))
+  (llminate-send-region beg end "Explain this code"))
 
 (defun llminate-fix-region (beg end)
-  "Send the region between BEG and END to llminate for fixing/refactoring."
+  "Send the region between BEG and END to llminate for fixing.
+
+Carries the file and line numbers, so the agent can edit those lines
+rather than hand back code for you to paste.  `llminate-apply-last-code-block'
+puts the answer back over the region if it replies with a block instead."
   (interactive "r")
-  (let ((text (buffer-substring-no-properties beg end))
-        (lang (or (when (boundp 'llminate-completion--mode-language-alist)
-                    (alist-get major-mode llminate-completion--mode-language-alist))
-                  (symbol-name major-mode))))
-    (llminate-bridge-ensure-running)
-    (llminate-chat-show)
-    (let ((prompt (format "Fix or improve this %s code:\n\n```%s\n%s\n```" lang lang text)))
-      (with-current-buffer (llminate-chat--prompt-buffer)
-        (erase-buffer)
-        (insert prompt))
-      (llminate-chat-send))))
+  (llminate-send-region beg end "Fix or improve this code"))
 
 (defun llminate-send-diagnostics ()
-  "Send current buffer diagnostics (flymake/eglot) to llminate."
+  "Send this buffer\='s diagnostics to llminate.
+
+Reads flymake and flycheck, whichever is running.  When neither reports
+anything the message says which checkers were consulted, rather than
+\"no diagnostics\" -- those mean different things when the checker
+simply is not on."
   (interactive)
-  (let ((diags (llminate-mode--collect-diagnostics))
-        (file (or (buffer-file-name) (buffer-name))))
-    (if (null diags)
-        (message "[llminate] No diagnostics in current buffer")
+  (let* ((flymake (llminate-mode--collect-diagnostics))
+         (flycheck (when (fboundp 'llminate-context--flycheck-diagnostics)
+                     (llminate-context--flycheck-diagnostics)))
+         (diags (append flymake flycheck))
+         (running (append (when (bound-and-true-p flymake-mode) '("flymake"))
+                          (when (bound-and-true-p flycheck-mode) '("flycheck")))))
+    (cond
+     ((null running)
+      (message "[llminate] Neither flymake nor flycheck is on in this buffer"))
+     ((null diags)
+      (message "[llminate] No diagnostics from %s" (string-join running " or ")))
+     (t
       (llminate-bridge-ensure-running)
-      (llminate-chat-show)
-      (let ((prompt (format "Here are the current diagnostics for %s:\n\n%s\n\nPlease help fix these issues."
-                            file
-                            (mapconcat #'identity diags "\n"))))
-        (with-current-buffer (llminate-chat--prompt-buffer)
-          (erase-buffer)
-          (insert prompt))
-        (llminate-chat-send)))))
+      (llminate-context--to-prompt
+       (format "Diagnostics for %s, from %s:\n\n%s\n\nPlease fix these."
+               (llminate-context--where)
+               (string-join running " and ")
+               (mapconcat #'identity diags "\n"))
+       t)))))
 
 ;;;; Smart selection — structural code unit at point
 
@@ -361,37 +359,47 @@ If a region is already active, fixes the selected region."
               diags))))
 
 (defun llminate-command-palette ()
-  "Show a completing-read palette of all llminate commands."
+  "Pick any llminate command by name, with its first doc line.
+
+Built by scanning for llminate commands rather than from a hand-written
+list.  The hand-written one had already drifted: it offered commands that
+no longer existed and omitted every command added since, which is the
+normal fate of a second copy of a list."
   (interactive)
-  (let* ((commands '(("Start bridge"          . llminate-bridge-start)
-                     ("Stop bridge"           . llminate-bridge-stop)
-                     ("Restart bridge"        . llminate-bridge-restart)
-                     ("Toggle chat"           . llminate-chat-toggle)
-                     ("Send prompt"           . llminate-chat-send)
-                     ("Toggle layout"         . llminate-layout-toggle)
-                     ("Resume session"        . llminate-session-resume)
-                     ("List sessions"         . llminate-session-list)
-                     ("Save session"          . llminate-session-save)
-                     ("Explain region"        . llminate-explain-region)
-                     ("Smart explain"         . llminate-smart-explain)
-                     ("Fix region"            . llminate-fix-region)
-                     ("Smart fix"             . llminate-smart-fix)
-                     ("Send diagnostics"      . llminate-send-diagnostics)
-                     ("Emacs commands list"   . llminate-emacs-commands-list)
-                     ("Switch AI backend"     . llminate-bridge-switch-backend)
-                     ("Switch render backend" . llminate-chat-set-render-backend)
-                     ("Re-render all responses" . llminate-chat-rerender-all)
-                     ("Start completion server" . llminate-completion-start-server)
-                     ("Stop completion server"  . llminate-completion-stop-server)))
-         (choice (completing-read "llminate: " (mapcar #'car commands) nil t)))
-    (when-let* ((cmd (cdr (assoc choice commands))))
-      (call-interactively cmd))))
+  (let (candidates)
+    (mapatoms
+     (lambda (sym)
+       (when (and (commandp sym)
+                  (string-prefix-p "llminate-" (symbol-name sym))
+                  ;; Internal helpers use a double dash.
+                  (not (string-match-p "--" (symbol-name sym))))
+         (let* ((doc (ignore-errors (documentation sym)))
+                (first-line (and doc (car (split-string doc "\n"))))
+                (label (if first-line
+                           (format "%-38s %s" (symbol-name sym) first-line)
+                         (symbol-name sym))))
+           (push (cons label sym) candidates)))))
+    (setq candidates (sort candidates (lambda (a b) (string< (car a) (car b)))))
+    (let ((choice (completing-read (format "llminate (%d commands): " (length candidates))
+                                   (mapcar #'car candidates) nil t)))
+      (when-let* ((cmd (cdr (assoc choice candidates))))
+        (call-interactively cmd)))))
 
 ;;;; Keymap
 
 (declare-function llminate-revert-sweep "llminate-revert" ())
 (declare-function llminate-terminal "llminate-terminal" (&optional arg))
 (declare-function llminate-doctor "llminate-doctor" ())
+(declare-function llminate-send-region "llminate-context" (beg end &optional question))
+(declare-function llminate-ask-about-region "llminate-context" (beg end question))
+(declare-function llminate-send-buffer "llminate-context" (&optional question))
+(declare-function llminate-attach-buffer "llminate-context" (buffer))
+(declare-function llminate-context-show "llminate-context" ())
+(declare-function llminate-apply-last-code-block "llminate-context" ())
+(declare-function llminate-send-compilation-errors "llminate-context" ())
+(declare-function llminate-context--to-prompt "llminate-context" (text &optional send))
+(declare-function llminate-context--where "llminate-context" (&optional buffer beg end))
+(declare-function llminate-context--flycheck-diagnostics "llminate-context" ())
 (declare-function llminate-terminal-run-last-command "llminate-terminal" (&optional no-confirm))
 (declare-function llminate-terminal-to-prompt "llminate-terminal" (&optional lines))
 
@@ -413,7 +421,15 @@ the entry point to hand someone: C-c q q, or M-x llminate-menu."
     ("f" "Fix region"             llminate-fix-region)
     ("F" "Smart fix"              llminate-smart-fix)
     ("d" "Send diagnostics"       llminate-send-diagnostics)]]
-  [["Terminal"
+  [["Context"
+    ("a" "Ask about region/defun"  llminate-ask-about-region)
+    ("R" "Send region"             llminate-send-region)
+    ("B" "Send buffer"             llminate-send-buffer)
+    ("x" "Compilation errors"      llminate-send-compilation-errors)
+    ("A" "Attach buffer"           llminate-attach-buffer)
+    ("k" "Attachments"             llminate-context-show)
+    ("P" "Apply reply's code"      llminate-apply-last-code-block)]
+   ["Terminal"
     ("t" "Open project terminal"  llminate-terminal)
     ("T" "Re-run agent command"   llminate-terminal-run-last-command)
     ("y" "Output into prompt"     llminate-terminal-to-prompt)]
@@ -452,6 +468,12 @@ the entry point to hand someone: C-c q q, or M-x llminate-menu."
     (define-key prefix (kbd "y") #'llminate-terminal-to-prompt)
     (define-key prefix (kbd "?") #'llminate-doctor)
     (define-key prefix (kbd "q") #'llminate-menu)
+    (define-key prefix (kbd "a") #'llminate-ask-about-region)
+    (define-key prefix (kbd "B") #'llminate-send-buffer)
+    (define-key prefix (kbd "A") #'llminate-attach-buffer)
+    (define-key prefix (kbd "k") #'llminate-context-show)
+    (define-key prefix (kbd "P") #'llminate-apply-last-code-block)
+    (define-key prefix (kbd "x") #'llminate-send-compilation-errors)
     (define-key map (kbd "C-c q") prefix)
     map)
   "Keymap for `llminate-mode'.  All bindings under C-c q.")

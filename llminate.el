@@ -42,6 +42,7 @@
 
 (require 'llminate-chat)
 (require 'llminate-chat-nav)
+(require 'llminate-context)
 (require 'llminate-layout)
 (require 'llminate-approval)
 (require 'llminate-emacs-commands)
