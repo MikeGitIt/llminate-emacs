@@ -390,11 +390,48 @@ If a region is already active, fixes the selected region."
 ;;;; Keymap
 
 (declare-function llminate-revert-sweep "llminate-revert" ())
+(declare-function llminate-terminal "llminate-terminal" (&optional arg))
+(declare-function llminate-doctor "llminate-doctor" ())
+(declare-function llminate-terminal-run-last-command "llminate-terminal" (&optional no-confirm))
+(declare-function llminate-terminal-to-prompt "llminate-terminal" (&optional lines))
+
+(require 'transient)
+
+(transient-define-prefix llminate-menu ()
+  "Everything llminate can do, in one place.
+
+A prefix map is only discoverable if you already know it exists.  This is
+the entry point to hand someone: C-c q q, or M-x llminate-menu."
+  [["Conversation"
+    ("s" "Send prompt"            llminate-chat-send)
+    ("c" "Command palette"        llminate-command-palette)
+    ("q" "Toggle chat panels"     llminate-chat-toggle)
+    ("l" "Toggle IDE layout"      llminate-layout-toggle)]
+   ["Code"
+    ("e" "Explain region"         llminate-explain-region)
+    ("E" "Smart explain"          llminate-smart-explain)
+    ("f" "Fix region"             llminate-fix-region)
+    ("F" "Smart fix"              llminate-smart-fix)
+    ("d" "Send diagnostics"       llminate-send-diagnostics)]]
+  [["Terminal"
+    ("t" "Open project terminal"  llminate-terminal)
+    ("T" "Re-run agent command"   llminate-terminal-run-last-command)
+    ("y" "Output into prompt"     llminate-terminal-to-prompt)]
+   ["Files"
+    ("v" "Refresh stale buffers"  llminate-revert-sweep)
+    ("w" "Emacs commands"         llminate-emacs-commands-list)]
+   ["Session"
+    ("r" "Resume session"         llminate-session-resume)
+    ("b" "Switch backend"         llminate-bridge-switch-backend)
+    ("m" "Render backend"         llminate-chat-set-render-backend)]
+   ["Diagnose"
+    ("p" "Process log"            llminate-show-process-log)
+    ("?" "Doctor"                 llminate-doctor)]])
 
 (defvar llminate-mode-map
   (let ((map (make-sparse-keymap))
         (prefix (make-sparse-keymap)))
-    (define-key prefix (kbd "q") #'llminate-chat-toggle)
+    (define-key prefix (kbd "C-q") #'llminate-chat-toggle)
     (define-key prefix (kbd "s") #'llminate-chat-send)
     (define-key prefix (kbd "l") #'llminate-layout-toggle)
     (define-key prefix (kbd "r") #'llminate-session-resume)
@@ -410,6 +447,11 @@ If a region is already active, fixes the selected region."
     (define-key prefix (kbd "b") #'llminate-bridge-switch-backend)
     (define-key prefix (kbd "v") #'llminate-revert-sweep)
     (define-key prefix (kbd "p") #'llminate-show-process-log)
+    (define-key prefix (kbd "t") #'llminate-terminal)
+    (define-key prefix (kbd "T") #'llminate-terminal-run-last-command)
+    (define-key prefix (kbd "y") #'llminate-terminal-to-prompt)
+    (define-key prefix (kbd "?") #'llminate-doctor)
+    (define-key prefix (kbd "q") #'llminate-menu)
     (define-key map (kbd "C-c q") prefix)
     map)
   "Keymap for `llminate-mode'.  All bindings under C-c q.")

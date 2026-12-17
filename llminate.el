@@ -19,6 +19,7 @@
 ;;  - Whitelisted Emacs command execution from AI
 ;;  - Session persistence and resume
 ;;  - Buffers kept in step with the files the agent edits
+;;  - A project terminal that can re-run what the agent ran
 ;;  - Copilot-style ghost text code completion
 ;;
 ;; Quick start:
@@ -40,11 +41,14 @@
 (require 'llminate-bridge-aider nil t)   ; optional — loaded if available
 
 (require 'llminate-chat)
+(require 'llminate-chat-nav)
 (require 'llminate-layout)
 (require 'llminate-approval)
 (require 'llminate-emacs-commands)
 (require 'llminate-session)
 (require 'llminate-revert)
+(require 'llminate-terminal)
+(require 'llminate-doctor)
 (require 'llminate-mode)
 
 ;; Optional — loaded only if the completion server binary exists

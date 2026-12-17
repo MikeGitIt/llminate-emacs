@@ -9,8 +9,12 @@ Emacs integration for the [llminate](https://github.com/MikeGitIt/llminate) AI c
 - **IDE-style multi-panel layout** -- treemacs, editor, chat log, activity log, and prompt input
 - **Tool approval interface** with ediff preview for file edits, syntax-highlighted Bash commands, and transient menus
 - **Whitelisted Emacs command execution** -- the AI can call Emacs functions (find-file, magit, eglot, etc.) with a security whitelist
-- **Session persistence and resume** -- save/resume conversations across Emacs restarts, auto-export to Markdown/HTML/Org
+- **Session persistence and resume** -- save/resume conversations across Emacs restarts, auto-export to Markdown/HTML/Org/JSON including tool calls and their full output
 - **Copilot-style ghost text completion** -- inline AI suggestions with Tab to accept
+- **Buffers stay in step** -- buffers visiting files the agent edits are refreshed automatically; one with unsaved changes is reported as a conflict, never silently overwritten
+- **A navigable chat log** -- turn-to-turn motion, imenu, outline folding, clickable file references and `next-error` over everything the agent touched
+- **A project terminal** -- vterm/eat/term/eshell/shell beside the chat, able to re-run the agent's last command interactively and feed its output back into the prompt
+- **`M-x llminate-doctor`** -- checks the CLI, Emacs server, permissions, exports, stale `.elc` files and more, every line from a probe that actually ran
 
 ## Requirements
 
@@ -209,7 +213,8 @@ All keybindings are under the `C-c q` prefix:
 
 | Key       | Command                          | Description                              |
 |-----------|----------------------------------|------------------------------------------|
-| `C-c q q` | `llminate-chat-toggle`           | Toggle the chat panel                    |
+| `C-c q q` | `llminate-menu`                  | Transient menu of everything (start here) |
+| `C-c q C-q` | `llminate-chat-toggle`         | Toggle the chat panel                    |
 | `C-c q s` | `llminate-chat-send`             | Send the current prompt                  |
 | `C-c q l` | `llminate-layout-toggle`         | Toggle the IDE multi-panel layout        |
 | `C-c q r` | `llminate-session-resume`        | Resume a saved session                   |
@@ -221,6 +226,47 @@ All keybindings are under the `C-c q` prefix:
 | `C-c q w` | `llminate-emacs-commands-list`   | List allowed Emacs commands              |
 | `C-c q m` | `llminate-chat-set-render-backend` | Switch markdown render backend         |
 | `C-c q b` | `llminate-bridge-switch-backend` | Switch between registered backends       |
+| `C-c q t` | `llminate-terminal`              | Project terminal in a panel              |
+| `C-c q T` | `llminate-terminal-run-last-command` | Re-run the agent's last shell command |
+| `C-c q y` | `llminate-terminal-to-prompt`    | Capture terminal output into the prompt  |
+| `C-c q v` | `llminate-revert-sweep`          | Refresh buffers the agent changed        |
+| `C-c q p` | `llminate-show-process-log`      | Raw backend traffic                      |
+| `C-c q ?` | `llminate-doctor`                | Check the environment                    |
+
+### In the chat log
+
+| Key         | Action                                                  |
+|-------------|---------------------------------------------------------|
+| `n` / `p`   | Next / previous turn                                     |
+| `>`         | Jump to the latest turn                                  |
+| `i`         | imenu -- jump to any turn by its opening words           |
+| `TAB`       | Expand or collapse the tool output at point              |
+| `C-c C-e`   | Expand every tool output                                 |
+| `RET`       | Open the file referenced at point, at its line           |
+| `M-g M-n`   | Step through every file the agent touched (`next-error`) |
+| `w` / `o`   | Copy / open the code block or tool output at point       |
+| `g`         | Re-render the conversation and relink file references    |
+| `C-c @ ...` | Outline folding, a turn at a time                        |
+
+### Terminal
+
+`C-c q t` opens a terminal rooted in the project, in a panel beside the chat.
+It uses the best terminal you have installed -- vterm, eat, term, eshell, then
+shell -- or set `llminate-terminal-backend` to pick one.
+
+The agent's shell commands run inside its own CLI process, so you cannot
+answer a prompt one hits or re-run it with a flag changed. `C-c q T` takes the
+most recent command the agent ran and runs it in *your* terminal, where you
+can watch it (it asks first; see `llminate-terminal-confirm-run`). `C-c q y`
+does the reverse, putting the terminal's recent output into the prompt buffer
+so you can ask about exactly what you saw.
+
+### Window placement
+
+The panels display through `display-buffer`, so `display-buffer-alist` wins
+over the package's defaults. To put the chat in a tab instead of a side
+window, for example, match on `*llminate Chat*` there as you would for any
+other buffer.
 
 ### Tool approval keys
 

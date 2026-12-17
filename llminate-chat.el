@@ -15,6 +15,10 @@
 
 ;;; Code:
 
+(declare-function llminate-chat-nav-linkify-region "llminate-chat-nav" (beg end))
+(defvar savehist-additional-variables)
+(declare-function llminate-chat-nav--error-positions "llminate-chat-nav" ())
+
 (declare-function llminate-display-panel "llminate-layout" (buffer alist))
 (declare-function llminate-quit-panel "llminate-layout" (name))
 
@@ -353,7 +357,7 @@ the response text up to the timestamp line."
                beg end
                (or source (buffer-substring-no-properties beg end)))
               (cl-incf count)))
-          (message "[llminate] Re-rendered %d response(s)" count))))))
+          count)))))
 
 ;;;; Chat log mode
 
@@ -389,6 +393,12 @@ Read-only display of the conversation with streaming support.
 
 (defvar llminate-chat--prompt-history nil
   "List of previous prompts (newest first).")
+
+;; Registered with savehist so the history survives a restart, the way
+;; every other Emacs history does.  Losing the last thing you asked
+;; because Emacs restarted is a small thing that is irritating daily.
+(with-eval-after-load 'savehist
+  (add-to-list 'savehist-additional-variables 'llminate-chat--prompt-history))
 
 (defvar llminate-chat--prompt-history-index -1
   "Current index into the prompt history (-1 means not navigating).")
@@ -569,6 +579,21 @@ Must be called with the log buffer current and inhibit-read-only t."
     (when face
       (add-text-properties start (point) (list 'face face)))))
 
+(defun llminate-chat--insert-label (label face role)
+  "Insert LABEL in FACE and mark it as the start of a ROLE turn.
+
+The marker is a text property, not a regexp over the buffer.  Navigation,
+imenu, outlining and transcript export all need to agree on where a turn
+begins, and an \"^Assistant: \" regexp also matches those words quoted
+inside a reply -- which is exactly the sort of thing that works until a
+conversation happens to discuss itself."
+  (let ((start (point)))
+    (insert label)
+    (add-text-properties start (point)
+                         (list 'face face
+                               'llminate-turn role
+                               'front-sticky '(llminate-turn)))))
+
 (defun llminate-chat--insert-timestamp ()
   "Insert a right-aligned timestamp on a new line."
   (let ((ts (format-time-string llminate-chat-timestamp-format)))
@@ -666,8 +691,8 @@ calls that force redisplay of the entire streaming region."
     (with-current-buffer buf
       (let ((inhibit-read-only t))
         (goto-char (point-max))
-        (llminate-chat--insert
-         "Assistant: " 'llminate-chat-assistant-face)
+        (llminate-chat--insert-label
+         "Assistant: " 'llminate-chat-assistant-face "assistant")
         ;; Record where streaming content begins
         (let ((pos (point)))
           (setq llminate-chat--stream-start-marker (copy-marker pos))
@@ -926,9 +951,21 @@ timestamp + separator, and cleans up markers."
     (llminate-chat-show)))
 
 (defun llminate-chat-refresh ()
-  "Placeholder for refreshing the chat display."
+  "Re-render the conversation and relink its file references.
+
+Was a placeholder that printed \"Chat log refreshed\" without refreshing
+anything, which is worse than no command at all: it reports success for
+work that never happened."
   (interactive)
-  (message "[llminate] Chat log refreshed"))
+  (let ((rendered 0) (linked 0))
+    (with-current-buffer (llminate-chat--log-buffer)
+      (let ((inhibit-read-only t))
+        (setq rendered (or (llminate-chat-rerender-all) 0))
+        (when (fboundp 'llminate-chat-nav-linkify-region)
+          (llminate-chat-nav-linkify-region (point-min) (point-max))
+          (setq linked (length (llminate-chat-nav--error-positions))))))
+    (message "[llminate] Re-rendered %d response(s), %d file link(s)"
+             rendered linked)))
 
 ;;;; Sending prompts
 
@@ -953,7 +990,7 @@ timestamp + separator, and cleans up markers."
       (with-current-buffer buf
         (let ((inhibit-read-only t))
           (goto-char (point-max))
-          (llminate-chat--insert "You: " 'llminate-chat-user-face)
+          (llminate-chat--insert-label "You: " 'llminate-chat-user-face "user")
           (let ((msg-beg (point)))
             (insert prompt "\n")
             ;; Render markdown in the user message too
@@ -1446,10 +1483,16 @@ full text regardless of how it is displayed here."
                           detail)
              :input (let ((json-encoding-pretty-print nil))
                       (ignore-errors (json-encode input)))))
-      (llminate-chat--append-to-log
-       (propertize "[Tool] " 'face 'llminate-chat-tool-face)
-       detail
-       'llminate-chat-tool-face)
+      (let ((beg (with-current-buffer (llminate-chat--log-buffer) (point-max))))
+        (llminate-chat--append-to-log
+         (propertize "[Tool] " 'face 'llminate-chat-tool-face
+                     'llminate-turn "tool" 'llminate-tool-name (format "%s" (or name "tool")))
+         detail
+         'llminate-chat-tool-face)
+        (when (fboundp 'llminate-chat-nav-linkify-region)
+          (with-current-buffer (llminate-chat--log-buffer)
+            (let ((inhibit-read-only t))
+              (llminate-chat-nav-linkify-region beg (point-max))))))
       ;; For a file edit, follow the path with what actually changed.
       (when diff
         (llminate-chat--append-to-log "" diff))))
@@ -1465,8 +1508,15 @@ full text regardless of how it is displayed here."
       (unless (string-empty-p (string-trim (or output "")))
         (llminate-chat--log-entry
          (list :role "tool_result" :content output))
-        (llminate-chat--append-to-log
-         "  =>\n" (llminate-chat--tool-result-display output)))))
+        (let ((beg (with-current-buffer (llminate-chat--log-buffer) (point-max))))
+          (llminate-chat--append-to-log
+           "  =>\n" (llminate-chat--tool-result-display output))
+          ;; File paths the tool printed become clickable here, which is
+          ;; what makes `next-error' able to walk them afterwards.
+          (when (fboundp 'llminate-chat-nav-linkify-region)
+            (with-current-buffer (llminate-chat--log-buffer)
+              (let ((inhibit-read-only t))
+                (llminate-chat-nav-linkify-region beg (point-max)))))))))
 
    ((eq type 'tool-approval)
     ;; Show that approval is being requested
@@ -1526,13 +1576,13 @@ Each entry has :role, :content, :timestamp."
                 (content (plist-get msg :content)))
             (cond
              ((string= role "user")
-              (llminate-chat--insert "You: " 'llminate-chat-user-face)
+              (llminate-chat--insert-label "You: " 'llminate-chat-user-face "user")
               (let ((msg-beg (point)))
                 (insert (or content "") "\n")
                 (llminate-chat--render-response msg-beg (point)))
               (llminate-chat--insert-separator))
              ((string= role "assistant")
-              (llminate-chat--insert "Assistant: " 'llminate-chat-assistant-face)
+              (llminate-chat--insert-label "Assistant: " 'llminate-chat-assistant-face "assistant")
               (let ((msg-beg (point)))
                 (insert (or content "") "\n")
                 (llminate-chat--render-response msg-beg (point)))
