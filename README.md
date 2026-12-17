@@ -21,6 +21,7 @@ Emacs integration for the [llminate](https://github.com/MikeGitIt/llminate) AI c
 
 - Emacs 29.1 or later
 - [transient](https://github.com/magit/transient) 0.4+ (ships with recent Emacs)
+- [magit](https://magit.vc) 4.0+ -- optional but strongly recommended; git work routes through it when present
 - At least one backend:
   - **llminate** -- the Rust binary (`cargo install llminate` or build from source)
   - **Claude Code CLI** -- install via `npm install -g @anthropic-ai/claude-code`
@@ -233,7 +234,9 @@ All keybindings are under the `C-c q` prefix:
 | `C-c q k` | `llminate-context-show`          | List/drop pending attachments            |
 | `C-c q P` | `llminate-apply-last-code-block` | Apply the reply's code to region or point |
 | `C-c q x` | `llminate-send-compilation-errors` | Send the last compile output           |
-| `C-c q D` | `llminate-diff-show`             | What the agent changed on disk           |
+| `C-c q D` | `llminate-diff-show`             | What the agent changed (magit diff, or the panel) |
+| `C-c q g` | `llminate-magit-status`          | magit-status for the project             |
+| `C-c q C` | `llminate-magit-commit-agent-changes` | Stage the agent's files, open commit popup |
 | `C-c q t` | `llminate-terminal`              | Project terminal in a panel              |
 | `C-c q T` | `llminate-terminal-run-last-command` | Re-run the agent's last shell command |
 | `C-c q y` | `llminate-terminal-to-prompt`    | Capture terminal output into the prompt  |
@@ -285,6 +288,28 @@ Attachments gather several things into one question:
 lists what is pending and drops any of it. Attachments are consumed by the next
 prompt rather than accumulating across the conversation, and anything over
 `llminate-context-max-attachment-chars` is truncated with a note saying so.
+
+### magit
+
+magit is loaded as part of llminate's bootstrap and used whenever it is
+installed (`llminate-magit-enabled`, default on; `C-c q q M` toggles it):
+
+- `C-c q D` shows the agent's changes as a **magit diff** of just the files it
+  touched -- `k` discards a hunk, `e` opens magit's ediff.
+- When the agent runs a git command, magit refreshes when it finishes; a
+  state-changing one (commit, merge, rebase, checkout, stash, reset, push,
+  pull) brings up `magit-status` so you see the result where you would look.
+- `C-c q C` stages exactly the files the agent changed this turn and opens
+  magit's commit popup -- your unrelated edits do not ride along.
+- `C-c q g` opens `magit-status` for the project.
+- Every backend's system prompt tells the agent to use the magit commands
+  rather than raw git -- and tells it the opposite when magit is not
+  available, so it never calls commands that will fail.
+
+Without magit, or with it disabled, all of this falls back to the
+`diff-mode` panel and `ediff` described next, and the agent runs git itself.
+Install magit with your package manager; with straight.el that is
+`(straight-use-package 'magit)`.
 
 ### Seeing what changed
 

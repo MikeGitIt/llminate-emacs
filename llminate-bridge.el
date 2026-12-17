@@ -874,9 +874,13 @@ Returns a JSON-compatible alist with keys:
 (defun llminate-bridge--git-status ()
   "Return short git status via magit if available, else shell."
   (cond
-   ((fboundp 'magit-git-string)
+   ((fboundp 'magit-git-lines)
+    ;; `magit-git-string' returns the FIRST line only, so with magit
+    ;; loaded the agent was told about one changed file no matter how
+    ;; many there were.
     (condition-case nil
-        (magit-git-string "status" "--porcelain" "--short")
+        (string-join (seq-take (magit-git-lines "status" "--porcelain" "--short") 20)
+                     "\n")
       (error nil)))
    (t
     (condition-case nil
@@ -907,12 +911,32 @@ Tells the AI about EmacsCommand availability and current editor state."
     (format "You are running inside Emacs. You have access to the EmacsCommand tool \
 which lets you call Emacs functions directly. Available commands: %s.
 Current editor state: %s
-Use EmacsCommand for git operations (via magit), LSP operations (via eglot), \
+Use EmacsCommand for %s, LSP operations (via eglot), \
 buffer navigation, and window management instead of shelling out when possible."
             (mapconcat #'identity (append cmds nil) ", ")
-            ctx-json)))
+            ctx-json
+            (if (and (fboundp 'llminate-magit-available-p)
+                     (funcall (intern "llminate-magit-available-p")))
+                "git operations (via magit, which is loaded)"
+              "non-git editor operations (magit is NOT available; run git in the shell)"))))
+
+(declare-function llminate-magit-prompt-guidance "llminate-magit" ())
 
 (defun llminate-bridge--emacsclient-instructions ()
+  "Return the emacsclient instructions, with git guidance that matches reality.
+Wraps `llminate-bridge--emacsclient-instructions-1', substituting the
+git paragraph at call time: whether to use magit depends on whether magit
+is loaded and enabled right now, not on what was true when this file was
+written."
+  (replace-regexp-in-string
+   "@@LLMINATE-GIT-GUIDANCE@@"
+   (if (fboundp 'llminate-magit-prompt-guidance)
+       (llminate-magit-prompt-guidance)
+     "- **Git operations**: run git in the shell.")
+   (llminate-bridge--emacsclient-instructions-1)
+   t t))
+
+(defun llminate-bridge--emacsclient-instructions-1 ()
   "Build instructions telling the AI how to use emacsclient for Emacs commands.
 Used when the Claude Code backend is active, since it cannot use EmacsCommand
 directly.  The AI calls Emacs via its Bash tool + emacsclient -e.
@@ -970,11 +994,7 @@ ALWAYS prefer emacsclient for these — your standard tools are the FALLBACK:
 - **Opening/navigating files**: Use `find-file` so the file opens in the \
 user's editor, not just read silently.  Fall back to Read only for \
 programmatic inspection where the user doesn't need to see the buffer.
-- **Git operations**: Use magit commands so results appear in the user's \
-magit interface.  For file-specific commands (magit-diff-buffer-file, \
-magit-stage-file), first call find-file to open the file, then call \
-the magit command with NO arguments (it operates on the current buffer). \
-Fall back to raw git commands only if the magit equivalent fails.
+@@LLMINATE-GIT-GUIDANCE@@
 - **Code navigation**: Use xref-find-definitions, xref-find-references, \
 eglot-find-declaration, eglot-find-implementation to jump the user's \
 cursor to the right location.

@@ -37,10 +37,15 @@
 (require 'seq)
 (require 'diff-mode)
 (require 'ediff)
+(require 'cl-lib)
 
 (declare-function llminate-display-panel "llminate-layout" (buffer alist))
 (declare-function llminate-chat--unified-diff "llminate-chat" (old new))
 (declare-function llminate-layout-log-activity "llminate-layout" (category text))
+(declare-function llminate-magit-available-p "llminate-magit" ())
+(declare-function llminate-magit-refresh "llminate-magit" ())
+(declare-function llminate-magit-diff-agent-changes "llminate-magit" ())
+(declare-function llminate-magit-ediff-file "llminate-magit" (file))
 
 (defvar llminate-bridge-tool-use-hook)
 (defvar llminate-bridge-tool-result-hook)
@@ -168,6 +173,8 @@ started from, so the first snapshot wins."
       (dolist (change new-changes)
         (llminate-diff--highlight-file (nth 0 change) (nth 1 change) (nth 2 change)))
       (llminate-diff--render)
+      ;; Unstaged changes should appear in magit without a manual g.
+      (when (fboundp 'llminate-magit-refresh) (llminate-magit-refresh))
       (when llminate-diff-auto-show (llminate-diff-show))
       (when (fboundp 'llminate-layout-log-activity)
         (llminate-layout-log-activity
@@ -321,7 +328,18 @@ an unsaved buffer.
 
 ;;;###autoload
 (defun llminate-diff-show ()
-  "Show the panel of what the agent changed this turn."
+  "Show what the agent changed this turn.
+
+Through magit when it is installed and `llminate-magit-enabled' -- a
+magit diff of the changed files, where k discards a hunk and e opens
+ediff.  Otherwise the snapshot-based panel below, in `diff-mode'."
+  (interactive)
+  (if (and (fboundp 'llminate-magit-available-p) (llminate-magit-available-p))
+      (llminate-magit-diff-agent-changes)
+    (llminate-diff-show-panel)))
+
+(defun llminate-diff-show-panel ()
+  "Show the snapshot-based changes panel, regardless of magit."
   (interactive)
   (let ((buf (llminate-diff--render)))
     (if (fboundp 'llminate-display-panel)
@@ -370,17 +388,21 @@ an unsaved buffer.
       (string-trim (match-string-no-properties 1)))))
 
 ;;;###autoload
-(defun llminate-diff-ediff-at-point ()
+(cl-defun llminate-diff-ediff-at-point ()
   "Open Emacs\\='s side-by-side view of the file whose diff point is in.
 
-Compares the contents recorded before the agent touched the file against
-what is on disk now.  `ediff' takes over the frame, so the window
-configuration is restored when the session quits."
+Through magit\\='s ediff (index against working tree) when magit is in
+use.  Otherwise compares the contents recorded before the agent touched
+the file against what is on disk now; `ediff' takes over the frame, so
+the window configuration is restored when the session quits."
   (interactive)
   (let* ((path (or (llminate-diff--file-at-point)
                    (car (car llminate-diff--changes))
                    (user-error "No change at point")))
          (change (assoc path llminate-diff--changes)))
+    (when (and (fboundp 'llminate-magit-available-p) (llminate-magit-available-p))
+      (llminate-magit-ediff-file path)
+      (cl-return-from llminate-diff-ediff-at-point))
     (unless change (user-error "No recorded change for %s" path))
     (let* ((before (nth 1 change))
            (before-buf (get-buffer-create

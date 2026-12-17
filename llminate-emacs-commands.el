@@ -52,8 +52,8 @@
 
     ;; ── Magit (git) operations ──────────────────────────────
     ("magit-status"              . allow)
-    ("magit-stage-file"          . allow)
-    ("magit-unstage-file"        . allow)
+    ("magit-stage-files"          . allow)
+    ("magit-unstage-files"        . allow)
     ("magit-commit"              . prompt)
     ("magit-push"                . prompt)
     ("magit-pull"                . allow)

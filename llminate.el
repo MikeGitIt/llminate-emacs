@@ -3,7 +3,7 @@
 ;; Copyright (C) 2026
 ;; Author: llminate project
 ;; Version: 0.1.0
-;; Package-Requires: ((emacs "29.1") (transient "0.4"))
+;; Package-Requires: ((emacs "29.1") (transient "0.4") (magit "4.0"))
 ;; URL: https://github.com/mickillah/llminate-emacs
 ;; Keywords: ai tools convenience
 
@@ -34,6 +34,14 @@
 ;;; Code:
 
 (require 'llminate-bridge)
+
+;; magit is part of the bootstrap: git work is routed through it whenever
+;; it is installed.  Loading it here, before the backends and the chat,
+;; means every later decision ("is magit available?") has one answer.
+;; A missing magit warns once and everything falls back to diff-mode,
+;; ediff and raw git; it never stops llminate loading.
+(require 'llminate-magit)
+(llminate-magit-load)
 
 ;; Backend adapters — each self-registers via llminate-bridge-register-backend
 (require 'llminate-bridge-claude)

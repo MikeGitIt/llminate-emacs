@@ -40,6 +40,7 @@
 (defvar llminate-session-export-async)
 (defvar llminate-revert-enabled)
 (defvar llminate-chat-render-backend)
+(defvar llminate-magit-enabled)
 
 (defgroup llminate-doctor nil
   "Environment checks for llminate."
@@ -194,6 +195,15 @@ a broken probe is itself a finding."
     (if (bound-and-true-p llminate-revert-enabled)
         (cons 'ok "buffers refresh when the agent edits their files")
       (cons 'warn "disabled — buffers go stale when the agent edits files, and saving one overwrites its work")))
+
+  (llminate-doctor--check "magit"
+    (cond
+     ((not (bound-and-true-p llminate-magit-enabled))
+      (cons 'ok "disabled by llminate-magit-enabled; diff-mode and ediff in use"))
+     ((featurep 'magit)
+      (cons 'ok (format "%s — diffs, ediff and git routing go through it"
+                        (ignore-errors (funcall (intern "magit-version"))))))
+     (t (cons 'warn "not installed — falling back to diff-mode, ediff and raw git"))))
 
   (llminate-doctor--check "Terminal"
     (let ((backends (ignore-errors (llminate-terminal-available-backends))))
