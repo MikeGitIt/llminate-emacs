@@ -54,7 +54,10 @@
     ("magit-status"              . allow)
     ("magit-stage-files"          . allow)
     ("magit-unstage-files"        . allow)
-    ("magit-commit"              . prompt)
+    ;; Opens an editor the agent cannot type into and hangs; the agent is
+    ;; told to use llminate-magit-commit-with-message instead.
+    ("magit-commit"              . deny)
+    ("llminate-magit-commit-with-message" . allow)
     ("magit-push"                . prompt)
     ("magit-pull"                . allow)
     ("magit-log-current"         . allow)

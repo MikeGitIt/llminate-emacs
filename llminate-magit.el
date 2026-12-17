@@ -49,6 +49,10 @@
 (declare-function magit-stage-files "magit-apply" (files &optional force))
 (declare-function magit-commit-create "magit-commit" (&optional args))
 (declare-function magit-git-lines "magit-git" (&rest args))
+(declare-function git-commit-buffer-message "git-commit" ())
+(defvar with-editor-post-finish-hook)
+(defvar with-editor-post-cancel-hook)
+(defvar git-commit-setup-hook)
 (declare-function llminate-layout-log-activity "llminate-layout" (category text))
 
 (defvar llminate-bridge-tool-use-hook)
@@ -251,6 +255,124 @@ you finish it in magit."
     (message "[llminate] Staged %d file(s) the agent changed" (length files))
     (magit-commit-create)))
 
+;;;; Committing on the agent's behalf, with a human on the message
+
+(defcustom llminate-magit-commit-timeout 600
+  "Seconds to wait for you to finish or abort a commit the agent proposed.
+The agent is blocked for this long at most; after it, it is told the
+commit timed out and nothing was committed."
+  :type 'integer
+  :group 'llminate-magit)
+
+(defvar llminate-magit--commit-message nil
+  "Message to pre-fill in the next commit buffer, or nil.")
+
+(defvar llminate-magit--commit-outcome nil
+  "Result of the commit in progress: nil, `finished', `cancelled' or `timeout'.")
+
+(defun llminate-magit--prefill-commit-buffer ()
+  "Insert the agent\='s proposed message into an empty commit buffer.
+On `git-commit-setup-hook'; one-shot."
+  (when llminate-magit--commit-message
+    (let ((msg llminate-magit--commit-message))
+      (setq llminate-magit--commit-message nil)
+      (when (string-empty-p (string-trim
+                             (if (fboundp 'git-commit-buffer-message)
+                                 (or (git-commit-buffer-message) "")
+                               "")))
+        (save-excursion
+          (goto-char (point-min))
+          (insert msg)
+          (unless (string-suffix-p "\n" msg) (insert "\n"))))
+      (setq-local header-line-format
+                  (propertize
+                   " Proposed by the agent — edit freely, then C-c C-c to commit or C-c C-k to abort"
+                   'face 'warning))
+      (goto-char (point-min)))))
+
+(defun llminate-magit--commit-finished ()
+  "Note that the user completed the commit."
+  (setq llminate-magit--commit-outcome 'finished)
+  (llminate-magit--commit-done))
+
+(defun llminate-magit--commit-cancelled ()
+  "Note that the user aborted the commit."
+  (setq llminate-magit--commit-outcome 'cancelled)
+  (llminate-magit--commit-done))
+
+(defun llminate-magit--commit-done ()
+  "Leave the wait, whichever way the commit ended."
+  (remove-hook 'with-editor-post-finish-hook #'llminate-magit--commit-finished)
+  (remove-hook 'with-editor-post-cancel-hook #'llminate-magit--commit-cancelled)
+  (when (> (recursion-depth) 0)
+    (exit-recursive-edit)))
+
+(defun llminate-magit--wait-for-commit ()
+  "Block until the commit buffer is finished, cancelled, or times out.
+
+A `recursive-edit', the same device the approval prompt uses: you get a
+fully working Emacs to edit the message in, while the agent\='s call stays
+open until you decide.  Overridden in tests, which have no user."
+  (let ((timer (run-at-time llminate-magit-commit-timeout nil
+                            (lambda ()
+                              (unless llminate-magit--commit-outcome
+                                (setq llminate-magit--commit-outcome 'timeout)
+                                (llminate-magit--commit-done))))))
+    (unwind-protect
+        (recursive-edit)
+      (cancel-timer timer))))
+
+;;;###autoload
+(defun llminate-magit-commit-with-message (message &optional files)
+  "Commit with MESSAGE proposed by the agent, after you approve it in Emacs.
+
+Meant to be called by the agent through EmacsCommand.  FILES, if given,
+are staged first; otherwise whatever is already staged is committed.
+The message opens in a normal commit buffer with MESSAGE pre-filled, so
+you can edit it or throw it out, and C-c C-c or C-c C-k decides.  The
+agent\='s call blocks until then and is told what happened.
+
+This is what `with-editor' is for.  An agent running `git commit -m' in
+its shell writes history with nobody reading the message; an agent
+calling `magit-commit' opens an editor it cannot type into and hangs."
+  (unless (llminate-magit-available-p)
+    (user-error "magit is not available; run git commit in the shell instead"))
+  (unless (and (stringp message) (not (string-empty-p (string-trim message))))
+    (user-error "A commit message is required"))
+  (when (> (recursion-depth) 0)
+    (user-error "Emacs is already waiting on the user (approval or another commit); retry later"))
+  (require 'magit-apply)
+  (require 'git-commit)
+  (let* ((root (or (llminate-magit--root (car-safe files))
+                   (user-error "Not in a git repository")))
+         (default-directory root))
+    (when files
+      (magit-stage-files (mapcar (lambda (f) (llminate-magit--relative f root))
+                                 (if (listp files) files (list files)))))
+    (unless (magit-git-lines "diff" "--cached" "--name-only")
+      (user-error "Nothing is staged; pass the files to commit, or stage them first"))
+    (setq llminate-magit--commit-message message
+          llminate-magit--commit-outcome nil)
+    (add-hook 'git-commit-setup-hook #'llminate-magit--prefill-commit-buffer)
+    (add-hook 'with-editor-post-finish-hook #'llminate-magit--commit-finished)
+    (add-hook 'with-editor-post-cancel-hook #'llminate-magit--commit-cancelled)
+    (unwind-protect
+        (progn
+          (magit-commit-create)
+          (llminate-magit--wait-for-commit))
+      (remove-hook 'git-commit-setup-hook #'llminate-magit--prefill-commit-buffer)
+      (setq llminate-magit--commit-message nil))
+    (pcase llminate-magit--commit-outcome
+      ('finished
+       (llminate-magit-refresh)
+       (format "committed %s: %s"
+               (car (magit-git-lines "rev-parse" "--short" "HEAD"))
+               (car (magit-git-lines "log" "-1" "--pretty=%s"))))
+      ('cancelled "commit aborted by the user; nothing was committed")
+      ('timeout (format "no decision from the user within %ds; nothing was committed"
+                        llminate-magit-commit-timeout))
+      (_ "commit ended without a result; check magit-status"))))
+
 ;;;; What the agent is told
 
 (defun llminate-magit-prompt-guidance ()
@@ -261,10 +383,16 @@ in an Emacs without magit calls commands that fail and then retries
 with git anyway, which wastes a round trip on every git operation."
   (if (llminate-magit-available-p)
       "- **Git operations**: magit is loaded in this Emacs.  ALWAYS use the \
-magit EmacsCommands (magit-status, magit-stage-files, magit-commit, \
-magit-diff-unstaged, magit-log-current, ...) rather than running git in \
-the shell, so the result appears in the user's magit interface.  Run raw \
-git only when no magit command covers the operation."
+magit EmacsCommands (magit-status, magit-stage-files, magit-diff-unstaged, \
+magit-log-current, ...) rather than running git in the shell, so the \
+result appears in the user's magit interface.  Run raw git only when no \
+magit command covers the operation.
+- **Committing**: NEVER run `git commit` yourself and never call \
+`magit-commit`.  Call the EmacsCommand `llminate-magit-commit-with-message` \
+with your proposed message as the first argument (and optionally a list \
+of files to stage as the second).  The user reviews and edits the message \
+in Emacs and completes or aborts the commit; the call returns what \
+happened.  Wait for it."
     "- **Git operations**: magit is NOT available in this Emacs.  Run git \
 in the shell; do not call magit-* commands, they will fail."))
 

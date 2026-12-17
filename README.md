@@ -302,6 +302,12 @@ installed (`llminate-magit-enabled`, default on; `C-c q q M` toggles it):
 - `C-c q C` stages exactly the files the agent changed this turn and opens
   magit's commit popup -- your unrelated edits do not ride along.
 - `C-c q g` opens `magit-status` for the project.
+- **The agent never writes commit messages alone.** When it wants to commit,
+  it calls `llminate-magit-commit-with-message`; its proposed message opens
+  in a normal commit buffer (via `with-editor`) with a header saying so. Edit
+  it or throw it out, then `C-c C-c` commits or `C-c C-k` aborts. The agent
+  waits (up to `llminate-magit-commit-timeout`) and is told which happened.
+  `git commit` in the shell and `magit-commit` are both off the table for it.
 - Every backend's system prompt tells the agent to use the magit commands
   rather than raw git -- and tells it the opposite when magit is not
   available, so it never calls commands that will fail.
