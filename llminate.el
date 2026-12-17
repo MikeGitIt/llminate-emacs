@@ -60,6 +60,7 @@
 (require 'llminate-diff)
 (require 'llminate-terminal)
 (require 'llminate-doctor)
+(require 'llminate-desktop)
 (require 'llminate-mode)
 
 ;; Optional — loaded only if the completion server binary exists
