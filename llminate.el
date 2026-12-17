@@ -20,6 +20,7 @@
 ;;  - Session persistence and resume
 ;;  - Buffers kept in step with the files the agent edits
 ;;  - A project terminal that can re-run what the agent ran
+;;  - A panel of what the agent changed on disk, with ediff and per-hunk revert
 ;;  - Copilot-style ghost text code completion
 ;;
 ;; Quick start:
@@ -48,6 +49,7 @@
 (require 'llminate-emacs-commands)
 (require 'llminate-session)
 (require 'llminate-revert)
+(require 'llminate-diff)
 (require 'llminate-terminal)
 (require 'llminate-doctor)
 (require 'llminate-mode)

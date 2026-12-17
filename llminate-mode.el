@@ -397,6 +397,9 @@ normal fate of a second copy of a list."
 (declare-function llminate-context-show "llminate-context" ())
 (declare-function llminate-apply-last-code-block "llminate-context" ())
 (declare-function llminate-send-compilation-errors "llminate-context" ())
+(declare-function llminate-diff-show "llminate-diff" ())
+(declare-function llminate-diff-ediff-at-point "llminate-diff" ())
+(declare-function llminate-diff-clear "llminate-diff" ())
 (declare-function llminate-context--to-prompt "llminate-context" (text &optional send))
 (declare-function llminate-context--where "llminate-context" (&optional buffer beg end))
 (declare-function llminate-context--flycheck-diagnostics "llminate-context" ())
@@ -429,6 +432,10 @@ the entry point to hand someone: C-c q q, or M-x llminate-menu."
     ("A" "Attach buffer"           llminate-attach-buffer)
     ("k" "Attachments"             llminate-context-show)
     ("P" "Apply reply's code"      llminate-apply-last-code-block)]
+   ["Changes"
+    ("D" "What changed on disk"    llminate-diff-show)
+    ("e" "Side-by-side (ediff)"    llminate-diff-ediff-at-point)
+    ("K" "Clear change marks"      llminate-diff-clear)]
    ["Terminal"
     ("t" "Open project terminal"  llminate-terminal)
     ("T" "Re-run agent command"   llminate-terminal-run-last-command)
@@ -474,6 +481,7 @@ the entry point to hand someone: C-c q q, or M-x llminate-menu."
     (define-key prefix (kbd "k") #'llminate-context-show)
     (define-key prefix (kbd "P") #'llminate-apply-last-code-block)
     (define-key prefix (kbd "x") #'llminate-send-compilation-errors)
+    (define-key prefix (kbd "D") #'llminate-diff-show)
     (define-key map (kbd "C-c q") prefix)
     map)
   "Keymap for `llminate-mode'.  All bindings under C-c q.")

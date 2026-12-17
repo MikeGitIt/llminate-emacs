@@ -14,6 +14,7 @@ Emacs integration for the [llminate](https://github.com/MikeGitIt/llminate) AI c
 - **Buffers stay in step** -- buffers visiting files the agent edits are refreshed automatically; one with unsaved changes is reported as a conflict, never silently overwritten
 - **A navigable chat log** -- turn-to-turn motion, imenu, outline folding, clickable file references and `next-error` over everything the agent touched
 - **A project terminal** -- vterm/eat/term/eshell/shell beside the chat, able to re-run the agent's last command interactively and feed its output back into the prompt
+- **Diff panel** -- see what actually landed on disk each turn, reject individual hunks, or open a side-by-side ediff; changed lines highlighted in the file buffer
 - **`M-x llminate-doctor`** -- checks the CLI, Emacs server, permissions, exports, stale `.elc` files and more, every line from a probe that actually ran
 
 ## Requirements
@@ -232,6 +233,7 @@ All keybindings are under the `C-c q` prefix:
 | `C-c q k` | `llminate-context-show`          | List/drop pending attachments            |
 | `C-c q P` | `llminate-apply-last-code-block` | Apply the reply's code to region or point |
 | `C-c q x` | `llminate-send-compilation-errors` | Send the last compile output           |
+| `C-c q D` | `llminate-diff-show`             | What the agent changed on disk           |
 | `C-c q t` | `llminate-terminal`              | Project terminal in a panel              |
 | `C-c q T` | `llminate-terminal-run-last-command` | Re-run the agent's last shell command |
 | `C-c q y` | `llminate-terminal-to-prompt`    | Capture terminal output into the prompt  |
@@ -283,6 +285,39 @@ Attachments gather several things into one question:
 lists what is pending and drops any of it. Attachments are consumed by the next
 prompt rather than accumulating across the conversation, and anything over
 `llminate-context-max-attachment-chars` is truncated with a note saying so.
+
+### Seeing what changed
+
+The agent edits files on disk. `*llminate Changes*` shows what actually
+landed this turn -- not what the Edit tool proposed, and including files a
+shell command rewrote:
+
+```
+--- src/calc.py
++++ src/calc.py
+@@ -1,5 +1,5 @@
+ def add(a, b):
+-    return a - b
++    return a + b
+```
+
+`C-c q D` opens it (and it opens itself on the first change unless you set
+`llminate-diff-auto-show` to nil). It is a `diff-mode` buffer, so `n` and `p`
+walk hunks. In addition:
+
+| Key | Action                                                              |
+|-----|---------------------------------------------------------------------|
+| `r` | Reject the hunk at point -- undo it in the file and save            |
+| `e` | Side-by-side `ediff` of before/after, window layout restored on quit |
+| `g` | Re-read the files from disk and redraw                              |
+| `k` | Forget this turn's changes and clear the marks                      |
+
+Changed lines are also highlighted in the file buffer itself, so a buffer
+refreshing under you is visible rather than silent; `llminate-diff-clear-highlights`
+removes them, and `llminate-diff-highlight-changes` turns them off.
+
+The set resets each time you send a prompt, so the panel answers "what did it
+just do" rather than accumulating.
 
 ### Terminal
 

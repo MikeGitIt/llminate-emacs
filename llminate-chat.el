@@ -18,6 +18,7 @@
 (declare-function llminate-chat-nav-linkify-region "llminate-chat-nav" (beg end))
 (defvar savehist-additional-variables)
 (declare-function llminate-context-preamble "llminate-context" ())
+(declare-function llminate-diff-new-turn "llminate-diff" ())
 (declare-function llminate-chat-nav--error-positions "llminate-chat-nav" ())
 
 (declare-function llminate-display-panel "llminate-layout" (buffer alist))
@@ -988,6 +989,9 @@ work that never happened."
       (user-error "Empty prompt"))
     ;; Save to history
     (llminate-chat--history-push prompt)
+    ;; The changes panel answers "what did it just do", so each prompt
+    ;; starts a fresh set rather than accumulating across the session.
+    (when (fboundp 'llminate-diff-new-turn) (llminate-diff-new-turn))
     ;; Clear the prompt buffer
     (with-current-buffer prompt-buf
       (erase-buffer))
