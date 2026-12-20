@@ -105,7 +105,12 @@ every remaining element flattened into an array.  That is unreadable by
 be resumed.  A vector is unambiguously a JSON array."
   (let ((json-encoding-pretty-print t)
         (json-false :json-false)
-        (json-null :null))
+        (json-null :null)
+        ;; The excerpt contains Unicode (chat separators, model output).
+        ;; Without an explicit UTF-8 write coding, Emacs may prompt for a
+        ;; safe coding system from inside a process filter, which stalls
+        ;; turn completion and leaves the bridge in `streaming' state.
+        (coding-system-for-write 'utf-8-unix))
     (with-temp-file llminate-session-file
       (insert (json-encode (vconcat sessions))))))
 
@@ -378,7 +383,8 @@ Returns a string."
 (defun llminate-session--save-markdown (md-text session-id)
   "Save MD-TEXT as SESSION-ID.md in the conversations directory."
   (let ((path (expand-file-name (format "%s.md" session-id)
-                                 (llminate-session--conversations-dir))))
+                                 (llminate-session--conversations-dir)))
+        (coding-system-for-write 'utf-8-unix))
     (with-temp-file path
       (insert md-text))
     path))
@@ -405,24 +411,26 @@ LABEL names the format in any error message.  Honours
 asynchronous, is where the file WILL be, not proof that it is there."
   (condition-case err
       (if (not llminate-session-export-async)
-          (with-temp-buffer
-            (insert md-text)
-            (let ((exit-code (apply #'call-process-region
-                                    (point-min) (point-max)
-                                    llminate-session-pandoc-executable
-                                    t t nil args)))
-              (if (eq exit-code 0)
-                  (progn (write-region (point-min) (point-max) path nil 'quiet)
-                         path)
-                (message "[llminate-session] pandoc %s exit code %s" label exit-code)
-                nil)))
+          (let ((coding-system-for-write 'utf-8-unix))
+            (with-temp-buffer
+              (insert md-text)
+              (let ((exit-code (apply #'call-process-region
+                                      (point-min) (point-max)
+                                      llminate-session-pandoc-executable
+                                      t t nil args)))
+                (if (eq exit-code 0)
+                    (progn (write-region (point-min) (point-max) path nil 'quiet)
+                           path)
+                  (message "[llminate-session] pandoc %s exit code %s" label exit-code)
+                  nil))))
         ;; Hand pandoc a FILE, do not pipe the document to it.  Writing
         ;; the transcript down a pipe blocks Emacs until pandoc drains it
         ;; -- measured at 405 ms for a 151 KB transcript, which is most of
         ;; what "asynchronous" was supposed to remove.  Writing a temp file
         ;; and passing its name costs a few ms and the spawn returns
         ;; immediately.
-        (let* ((tmp (make-temp-file "llminate-pandoc-" nil ".md" md-text))
+        (let* ((coding-system-for-write 'utf-8-unix)
+               (tmp (make-temp-file "llminate-pandoc-" nil ".md" md-text))
                (buf (generate-new-buffer (format " *llminate-pandoc-%s*" label)))
                (proc (make-process
                       :name (format "llminate-pandoc-%s" label)
@@ -529,7 +537,8 @@ a %d-message transcript for %s -- the in-memory log is incomplete"
 MESSAGES is a list of plists; it is written as a vector because
 `json-encode\' encodes a list of plists as a single object, not an array."
   (let ((path (llminate-session--transcript-path session-id))
-        (json-encoding-pretty-print t))
+        (json-encoding-pretty-print t)
+        (coding-system-for-write 'utf-8-unix))
     (with-temp-file path
       (insert (json-encode
                `((session_id . ,session-id)

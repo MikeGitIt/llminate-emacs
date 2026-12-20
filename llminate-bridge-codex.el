@@ -682,10 +682,26 @@ requests."
                   (when llminate-bridge-debug-process-output
                     (message "[codex] request %s failed: %s" id emsg))
                   (funcall cb nil))
-              (run-hook-with-args 'llminate-bridge-error-hook emsg))))
+              ;; Requests without a specific callback (notably turn/start)
+              ;; previously only logged here.  That left the chat waiting in
+              ;; `streaming' forever after any RPC error such as a malformed
+              ;; request or a rejected model/turn: the user saw no reply.
+              ;; Route the failure through the normal error hook and wake
+              ;; the response callback so the UI shows it and returns idle.
+              (run-hook-with-args 'llminate-bridge-error-hook emsg)
+              (when llminate-bridge--response-callback
+                (funcall llminate-bridge--response-callback 'error emsg)
+                (setq llminate-bridge--response-callback nil)
+                (setq llminate-bridge--accumulated-text "")
+                (setq llminate-bridge--state 'idle)
+                (run-hooks 'llminate-bridge-ready-hook)))))
          (cb (funcall cb (plist-get msg :result)))))))))
 
 ;;;; Notifications -> llminate hooks
+
+(defconst llminate-bridge-codex--as-non-tool-item-types
+  '("userMessage" "agentMessage" "reasoning")
+  "App-server item types that are prose, not tool activity.")
 
 (defun llminate-bridge-codex--as-notification (method params)
   "Translate app-server notification METHOD/PARAMS into llminate hooks."
@@ -712,12 +728,17 @@ requests."
     ("item/started"
      (let* ((item (plist-get params :item))
             (type (and item (plist-get item :type))))
-       (setq llminate-bridge--state 'tool-executing)
-       (run-hook-with-args 'llminate-bridge-tool-use-hook
-                           (or type "tool") item)
-       (when llminate-bridge--response-callback
-         (funcall llminate-bridge--response-callback
-                  'tool-use (list :name (or type "tool") :input item)))))
+       ;; Codex emits `item/started' for the echoed user prompt and for the
+       ;; assistant message too.  Those are not tool calls; forwarding them
+       ;; as tool-use events painted "[Tool] userMessage" entries into the
+       ;; chat before every reply.
+       (unless (member type llminate-bridge-codex--as-non-tool-item-types)
+         (setq llminate-bridge--state 'tool-executing)
+         (run-hook-with-args 'llminate-bridge-tool-use-hook
+                             (or type "tool") item)
+         (when llminate-bridge--response-callback
+           (funcall llminate-bridge--response-callback
+                    'tool-use (list :name (or type "tool") :input item))))))
     ("item/completed"
      (llminate-bridge-codex--as-item-completed (plist-get params :item)))
     ((or "item/commandExecution/outputDelta" "item/fileChange/outputDelta")
@@ -740,7 +761,7 @@ requests."
   (let ((type (and item (plist-get item :type))))
     (pcase type
       ;; Text already arrived via deltas; do not duplicate it.
-      ("agentMessage" nil)
+      ((or "userMessage" "agentMessage" "reasoning") nil)
       (_
        (setq llminate-bridge--state 'streaming)
        (let ((text (or (plist-get item :aggregatedOutput)
@@ -935,7 +956,10 @@ RESULT carries the thread object, whose `id' is the thread id."
     (llminate-bridge-codex--as-request
      "turn/start"
      (list :threadId llminate-bridge-codex--as-thread-id
-           :input (list (list :type "text" :text prompt)))))))
+           ;; JSON-RPC expects `input' to be an ARRAY of UserInput objects.
+           ;; A list here is ambiguous to json-encode (it looks like an
+           ;; alist), producing an object and a -32600 Invalid request.
+           :input (vector (list :type "text" :text prompt)))))))
 
 (defun llminate-bridge-codex--as-stop ()
   "Stop the app-server process, interrupting any turn in flight."
