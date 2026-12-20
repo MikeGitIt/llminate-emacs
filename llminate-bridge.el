@@ -349,6 +349,30 @@ Signals an error if the backend is not registered."
 (declare-function llminate-session-resume-candidate "llminate-session" (project-dir))
 (declare-function llminate-session-replay-transcript "llminate-session" (session-id))
 
+(defun llminate-bridge--context-project-dir ()
+  "Return the project root of the most recently used source buffer, or nil.
+
+The llminate prompt and chat buffers are often the selected window, and
+their `default-directory' can be whatever directory Emacs happened to be
+started in (for example C:/msys64/ucrt64/bin).  Prefer the visible file
+buffers, then Emacs's most-recently-used buffer order, so the backend gets
+the root of the project the user was actually editing."
+  (let ((buffers (append (mapcar #'window-buffer (window-list nil 'never))
+                         (buffer-list))))
+    (cl-block llminate-bridge--context-project-dir
+      (dolist (buffer buffers)
+        (when (buffer-live-p buffer)
+          (with-current-buffer buffer
+            (when (and buffer-file-name
+                       (not (file-remote-p buffer-file-name)))
+              (let ((root (or (ignore-errors (project-root (project-current)))
+                              (locate-dominating-file buffer-file-name ".git")
+                              (locate-dominating-file buffer-file-name "Cargo.toml"))))
+                (when root
+                  (cl-return-from llminate-bridge--context-project-dir
+                    (file-name-as-directory (expand-file-name root)))))))))
+      nil)))
+
 (defun llminate-bridge-start (&optional project-dir)
   "Start the AI backend subprocess.
 Dispatches to the registered backend based on `llminate-bridge-backend'.
@@ -364,6 +388,7 @@ bridge works with llminate-session.el absent."
   (interactive
    (list (read-directory-name "Project directory: " default-directory)))
   (let* ((dir (or project-dir
+                  (llminate-bridge--context-project-dir)
                   llminate-bridge--project-dir
                   (when (fboundp 'project-root)
                     (when-let* ((proj (project-current)))
@@ -449,7 +474,7 @@ bridge works with llminate-session.el absent."
   (interactive)
   (llminate-bridge-stop)
   (sit-for 0.3)
-  (llminate-bridge-start llminate-bridge--project-dir))
+  (llminate-bridge-start))
 
 (defun llminate-bridge-ensure-running ()
   "Start the backend if it is not already running."
@@ -763,7 +788,8 @@ BACKEND is a symbol matching a registered backend name."
       (message "[llminate] Already using %s backend" backend)
       (cl-return-from llminate-bridge-switch-backend))
     (let ((was-running (llminate-bridge-running-p))
-          (dir llminate-bridge--project-dir)
+          (dir (or (llminate-bridge--context-project-dir)
+                   llminate-bridge--project-dir))
           ;; Call teardown on old backend if present
           (old-desc (ignore-errors (llminate-bridge--get-backend))))
       (when (and old-desc (plist-get old-desc :teardown-fn))

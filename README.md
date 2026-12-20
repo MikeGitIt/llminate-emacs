@@ -4,7 +4,7 @@ Emacs integration for the [llminate](https://github.com/MikeGitIt/llminate) AI c
 
 ## Features
 
-- **Multi-backend support** -- llminate, Claude Code, Gemini CLI, Codex CLI, and Aider out of the box, with a registration API for adding more
+- **Multi-backend support** -- llminate, Claude Code, Gemini CLI, Codex CLI, Aider, and DeepSeek (through DSH headless) out of the box, with a registration API for adding more
 - **Streaming chat UI** with markdown rendering in a dedicated side panel
 - **IDE-style multi-panel layout** -- treemacs, editor, chat log, activity log, and prompt input
 - **Tool approval interface** with ediff preview for file edits, syntax-highlighted Bash commands, and transient menus
@@ -28,6 +28,7 @@ Emacs integration for the [llminate](https://github.com/MikeGitIt/llminate) AI c
   - **Gemini CLI** -- install via `npm install -g @anthropic-ai/gemini-cli` (or see [gemini-cli](https://github.com/google-gemini/gemini-cli))
   - **Codex CLI** -- install via `cargo install codex` (or see [codex](https://github.com/openai/codex))
   - **Aider** -- install via `pip install aider-chat` (or see [aider](https://aider.chat))
+  - **DeepSeek via DSH** -- the DeepSeek Harness `dsh` command with its `headless` profile (see DeepSeek/DSH settings below)
 - Optional: [pandoc](https://pandoc.org/) for HTML/Org chat log export
 - Optional: [treemacs](https://github.com/Alexander-Miller/treemacs) for the file tree panel in the IDE layout
 
@@ -84,6 +85,12 @@ The `llminate-bridge-backend` variable controls which AI backend to use. Set it 
 
 ;; Use Aider
 (setq llminate-bridge-backend 'aider)
+
+;; Use DeepSeek through DSH headless with the saved DeepSeek API key
+(setq llminate-bridge-backend 'deepseek)
+
+;; Or use the DeepSeek account signed in through the DSH GUI
+(setq llminate-bridge-backend 'deepseek-account)
 ```
 
 ### Backend executables
@@ -103,7 +110,19 @@ The `llminate-bridge-backend` variable controls which AI backend to use. Set it 
 
 ;; Path to Aider (default: "aider")
 (setq llminate-bridge-aider-executable "aider")
+
+;; Path to the DeepSeek Harness command (default: "dsh")
+(setq llminate-bridge-deepseek-executable "dsh")
 ```
+
+### DeepSeek through DSH headless
+
+`deepseek` and `deepseek-account` are two names for the same one-shot DSH bridge:
+
+- `deepseek` uses the `deepseek-official` API-key route. In the headless DSH profile this reads the saved `DEEPSEEK_API_KEY` from `$DSH_HOME/.credentials.yaml` first, then the normal environment / `.env` fallbacks.
+- `deepseek-account` adds `--patch` with `llminate-bridge-deepseek-account-patch` (default `$DSH_HOME/profiles/headless/deepseek-account.patch.yml`) to select the `deepseek-account` route using the account signed in through the DSH GUI.
+
+The DSH headless profile must have the saved credential store and account plugins enabled (`credentials`, `authorization`, and `deepseek-account` set to `disabled: false` in `$DSH_HOME/profiles/headless/cordis.patch.yml`). The bridge reads `sessionId` from DSH's opening JSON event and passes `--session-id` on the next turn, so multi-turn conversations persist. Prompts are sent on stdin via `dsh --profile headless --json -`; each turn exits when DSH emits its `final` event. `workspace-write` with approval policy `never` are the defaults; customize `llminate-bridge-deepseek-permission-mode` / `llminate-bridge-deepseek-approval-policy` if needed. DSH headless is one-shot, so tool approvals cannot be answered live.
 
 ### Aider-specific settings
 
@@ -670,6 +689,7 @@ The modeline indicator shows the active backend and current state:
 | `llminate-bridge-claude.el`   | Claude Code CLI adapter (NDJSON stream-json)    |
 | `llminate-bridge-gemini.el`   | Gemini CLI adapter (NDJSON stream-json)         |
 | `llminate-bridge-codex.el`    | Codex CLI adapter (NDJSON exec --json)          |
+| `llminate-bridge-deepseek.el` | DeepSeek adapter via DSH headless NDJSON        |
 | `llminate-bridge-aider.el`    | Aider adapter (plain text, regex-based parsing) |
 | `llminate-chat.el`            | Streaming chat UI with markdown rendering       |
 | `llminate-layout.el`          | IDE multi-panel layout and activity log         |
@@ -740,7 +760,7 @@ The lowercase variants (`C-c q e`, `C-c q f`) still require a manually selected 
    M-: (mapcar #'car llminate-bridge--backend-registry)
    ```
 
-   Should return `(aider codex-cli gemini-cli claude-code llminate)` (order may vary).
+   Should include `aider`, `codex-cli`, `deepseek`, `deepseek-account`, `gemini-cli`, `claude-code`, and `llminate` (order may vary).
 
 ### Claude Code: "Emacs commands are being denied"
 

@@ -48,6 +48,7 @@
 (require 'llminate-bridge-gemini nil t)  ; optional — loaded if available
 (require 'llminate-bridge-codex nil t)   ; optional — loaded if available
 (require 'llminate-bridge-aider nil t)   ; optional — loaded if available
+(require 'llminate-bridge-deepseek)      ; DeepSeek through DSH headless
 
 (require 'llminate-chat)
 (require 'llminate-chat-nav)
