@@ -191,15 +191,13 @@ The prompt is piped via stdin then EOF is sent."
 
 ;;;; Process filter (NDJSON parsing)
 
-(defun llminate-bridge-codex--process-filter (proc output)
+(defun llminate-bridge-codex--process-filter (_proc output)
   "Accumulate OUTPUT from PROC and dispatch complete NDJSON lines."
   ;; Debug: optionally write raw output
-  (when llminate-bridge-debug-process-output
-    (when-let* ((buf (process-buffer proc)))
-      (when (buffer-live-p buf)
-        (with-current-buffer buf
-          (goto-char (point-max))
-          (insert output)))))
+;; Always keep the raw traffic, capped by `llminate-bridge-process-log-max'.
+  ;; The process buffer is the read-only log buffer, so a bare `insert'
+  ;; here signalled "Buffer is read-only" from inside the filter.
+  (llminate-bridge-log-process-output output 'codex-cli)
   ;; Accumulate
   (setq llminate-bridge-codex--line-buffer
         (concat llminate-bridge-codex--line-buffer output))
@@ -450,23 +448,40 @@ Fires error-hook with the error message."
 
 (defun llminate-bridge-codex--process-sentinel (proc event)
   "Handle process state changes for PROC (Codex CLI per-turn process).
-EVENT describes the change.  On unexpected exit during streaming,
-fire error + ready hooks."
-  (let ((status (process-status proc)))
+EVENT describes the change.
+
+Same three duties as the Claude adapter's sentinel, for the same
+reasons: flush the line buffer, because the filter dispatches only
+newline-terminated lines and a final `turn.completed' without its newline
+would otherwise be lost with the end of the turn; close a turn still in
+flight, or the bridge stays `streaming' and refuses to start again; and
+call a clean exit a clean exit -- a per-turn process reaching exit 0 is
+how every normal turn ends."
+  (let ((status (process-status proc))
+        (code (process-exit-status proc)))
     (unless (eq status 'run)
+      (let ((tail (string-trim (or llminate-bridge-codex--line-buffer ""))))
+        (setq llminate-bridge-codex--line-buffer "")
+        (unless (string-empty-p tail)
+          (llminate-bridge-codex--handle-line tail)))
       (setq llminate-bridge-codex--process nil)
-      ;; If we were still streaming, this is an unexpected exit
       (when (memq llminate-bridge--state '(streaming tool-executing))
-        (let ((msg (format "Codex CLI process exited unexpectedly: %s"
-                           (string-trim event))))
-          (run-hook-with-args 'llminate-bridge-error-hook msg)
-          (when llminate-bridge--response-callback
-            (funcall llminate-bridge--response-callback 'error msg))
+        (let* ((clean (and (eq status 'exit) (eq code 0)))
+               (msg (unless clean
+                      (format "Codex CLI process exited unexpectedly: %s"
+                              (string-trim event))))
+               (callback llminate-bridge--response-callback)
+               (text llminate-bridge--accumulated-text))
           (setq llminate-bridge--response-callback nil)
-          (setq llminate-bridge--accumulated-text "")
           (setq llminate-bridge--state 'idle)
+          (if msg
+              (progn
+                (run-hook-with-args 'llminate-bridge-error-hook msg)
+                (when callback (funcall callback 'error msg)))
+            (run-hook-with-args 'llminate-bridge-end-hook "complete")
+            (when callback (funcall callback 'end text)))
+          (setq llminate-bridge--accumulated-text "")
           (run-hooks 'llminate-bridge-ready-hook)
-          ;; Drain queue
           (when llminate-bridge--prompt-queue
             (let ((next (pop llminate-bridge--prompt-queue)))
               (llminate-bridge-codex--send-prompt
@@ -617,14 +632,12 @@ error."
 
 ;;;; Reader
 
-(defun llminate-bridge-codex--as-filter (proc output)
+(defun llminate-bridge-codex--as-filter (_proc output)
   "Accumulate OUTPUT from PROC and dispatch complete JSON-RPC lines."
-  (when llminate-bridge-debug-process-output
-    (when-let* ((buf (process-buffer proc)))
-      (when (buffer-live-p buf)
-        (with-current-buffer buf
-          (goto-char (point-max))
-          (insert output)))))
+;; Always keep the raw traffic, capped by `llminate-bridge-process-log-max'.
+  ;; The process buffer is the read-only log buffer, so a bare `insert'
+  ;; here signalled "Buffer is read-only" from inside the filter.
+  (llminate-bridge-log-process-output output 'codex-cli)
   (setq llminate-bridge-codex--as-line-buffer
         (concat llminate-bridge-codex--as-line-buffer output))
   (let ((buf llminate-bridge-codex--as-line-buffer)
@@ -707,13 +720,21 @@ requests."
   "Translate app-server notification METHOD/PARAMS into llminate hooks."
   (pcase method
     ("thread/started"
-     (let ((tid (plist-get params :threadId)))
+     ;; codex 0.174 nests the id: params.thread.id.  Earlier builds sent a
+     ;; flat params.threadId.  Reading only the flat form meant the id was
+     ;; never captured from this notification -- it only ever arrived via
+     ;; the thread/start reply, and a lost or late reply left no id at all.
+     (let ((tid (or (plist-get (plist-get params :thread) :id)
+                    (plist-get params :threadId))))
        (when tid
          (setq llminate-bridge-codex--as-thread-id tid)
          (llminate-bridge-set-session-id tid 'codex-cli))
        (run-hooks 'llminate-bridge-start-hook)))
     ("turn/started"
-     (setq llminate-bridge-codex--as-turn-id (plist-get params :turnId))
+     ;; Same nesting: params.turn.id, with params.turnId as the old form.
+     (setq llminate-bridge-codex--as-turn-id
+           (or (plist-get (plist-get params :turn) :id)
+               (plist-get params :turnId)))
      (setq llminate-bridge--state 'streaming))
     ;; Real incremental text -- the exec transport could not do this.
     ("item/agentMessage/delta"

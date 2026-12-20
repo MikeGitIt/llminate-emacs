@@ -1,0 +1,4 @@
+{"type":"thread.started","thread_id":"01a2936b-5eba-76d2-9428-04f8f7436864"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"alpha beta gamma delta epsilon"}}
+{"type":"turn.completed","usage":{"input_tokens":19586,"cached_input_tokens":7296,"cache_write_input_tokens":0,"output_tokens":9,"reasoning_output_tokens":0}}

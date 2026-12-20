@@ -256,18 +256,16 @@ Aider processes one prompt and exits."
 
 ;;;; Process filter (raw text accumulation -- NO JSON parsing)
 
-(defun llminate-bridge-aider--process-filter (proc output)
+(defun llminate-bridge-aider--process-filter (_proc output)
   "Accumulate raw text OUTPUT from PROC.
 Unlike JSON-based adapters, no line-by-line parsing happens here.
 All output is accumulated into `llminate-bridge-aider--output-buffer'
 and processed when the process exits (in the sentinel)."
   ;; Debug: optionally write raw output to the process buffer
-  (when llminate-bridge-debug-process-output
-    (when-let* ((buf (process-buffer proc)))
-      (when (buffer-live-p buf)
-        (with-current-buffer buf
-          (goto-char (point-max))
-          (insert output)))))
+;; Always keep the raw traffic, capped by `llminate-bridge-process-log-max'.
+  ;; The process buffer is the read-only log buffer, so a bare `insert'
+  ;; here signalled "Buffer is read-only" from inside the filter.
+  (llminate-bridge-log-process-output output 'aider)
   ;; Accumulate all output -- parsing happens in the sentinel
   (setq llminate-bridge-aider--output-buffer
         (concat llminate-bridge-aider--output-buffer output)))

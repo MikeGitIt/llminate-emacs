@@ -159,15 +159,13 @@ The prompt is passed as a CLI argument to `-p', not via stdin."
 
 ;;;; Process filter (NDJSON parsing)
 
-(defun llminate-bridge-gemini--process-filter (proc output)
+(defun llminate-bridge-gemini--process-filter (_proc output)
   "Accumulate OUTPUT from PROC and dispatch complete NDJSON lines."
   ;; Debug: optionally write raw output
-  (when llminate-bridge-debug-process-output
-    (when-let* ((buf (process-buffer proc)))
-      (when (buffer-live-p buf)
-        (with-current-buffer buf
-          (goto-char (point-max))
-          (insert output)))))
+;; Always keep the raw traffic, capped by `llminate-bridge-process-log-max'.
+  ;; The process buffer is the read-only log buffer, so a bare `insert'
+  ;; here signalled "Buffer is read-only" from inside the filter.
+  (llminate-bridge-log-process-output output 'gemini-cli)
   ;; Accumulate
   (setq llminate-bridge-gemini--line-buffer
         (concat llminate-bridge-gemini--line-buffer output))
