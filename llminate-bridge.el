@@ -346,6 +346,7 @@ Signals an error if the backend is not registered."
       (setq args (append args llminate-bridge-extra-args)))
     args))
 
+(declare-function project-root "project" (project))
 (declare-function llminate-session-resume-candidate "llminate-session" (project-dir))
 (declare-function llminate-session-replay-transcript "llminate-session" (session-id))
 
