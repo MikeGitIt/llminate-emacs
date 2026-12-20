@@ -209,6 +209,21 @@ When using the Claude Code backend, these map to Claude Code's permission modes:
 (setq llminate-completion-context-lines 50)
 ```
 
+## Running the tests
+
+```
+make test                       # the ERT suite; backend-calling tests are skipped
+make test-live                  # also run the tests that talk to the real CLI
+make compile                    # byte-compile everything and show warnings
+EXTRA_LOAD_PATH=a:b make test   # put magit, markdown-mode, ... on the path
+```
+
+Tests live in `test/`, one file per module, with captured backend output in
+`test/fixtures/`. Tests that need magit or markdown-mode skip themselves when
+those cannot be loaded; `EXTRA_LOAD_PATH` (colon-separated directories)
+supplies them where they are not installed system-wide. Nothing in the suite
+touches your real sessions, transcripts or configuration.
+
 ## Keybindings
 
 All keybindings are under the `C-c q` prefix:

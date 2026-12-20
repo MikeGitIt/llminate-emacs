@@ -659,10 +659,14 @@ For tool_use blocks: parse the accumulated JSON, fire tool hooks."
       ;; that completed perfectly normally.
       (let ((callback llminate-bridge--response-callback))
         (setq llminate-bridge--response-callback nil)
-        (setq llminate-bridge--accumulated-text "")
         (setq llminate-bridge--state 'idle)
         (run-hook-with-args 'llminate-bridge-end-hook "complete")
-        (when callback (funcall callback 'end text)))
+        (when callback (funcall callback 'end text))
+        ;; Cleared AFTER the hooks: the chat's end-of-turn handler reads
+        ;; the accumulated text to log the reply.  Clearing it first --
+        ;; as the state-ordering fix briefly did -- logged every reply as
+        ;; empty, and the transcripts lost the assistant's side.
+        (setq llminate-bridge--accumulated-text ""))
       ;; Ready hook — idle between turns
       (run-hooks 'llminate-bridge-ready-hook)
       ;; Drain queued prompts
@@ -732,7 +736,6 @@ first used to:
                (callback llminate-bridge--response-callback)
                (text llminate-bridge--accumulated-text))
           (setq llminate-bridge--response-callback nil)
-          (setq llminate-bridge--accumulated-text "")
           (setq llminate-bridge--state 'idle)
           (if msg
               (progn
@@ -743,6 +746,8 @@ first used to:
             ;; finalised instead of being reported as a failure.
             (run-hook-with-args 'llminate-bridge-end-hook "complete")
             (when callback (funcall callback 'end text)))
+          ;; After the hooks, for the same reason as in handle-result.
+          (setq llminate-bridge--accumulated-text "")
           (run-hooks 'llminate-bridge-ready-hook)
           ;; Drain queue
           (when llminate-bridge--prompt-queue

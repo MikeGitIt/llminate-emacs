@@ -1,0 +1,4 @@
+{"type":"system","subtype":"init","session_id":"S-PLAIN","model":"claude-test"}
+{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"five_hour","resetsAt":1797168000,"isUsingOverage":false,"unifiedWindows":{"five_hour":{"utilization":0.14,"resetsAt":1797168000},"seven_day":{"utilization":0.01,"resetsAt":1797300000}}}}
+{"type":"assistant","message":{"id":"m2","role":"assistant","content":[{"type":"text","text":"alpha beta gamma delta epsilon"}]},"session_id":"S-PLAIN"}
+{"type":"result","subtype":"success","session_id":"S-PLAIN","result":"alpha beta gamma delta epsilon"}

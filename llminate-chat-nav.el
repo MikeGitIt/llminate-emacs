@@ -164,13 +164,28 @@ regexp, so prose that quotes a turn label is not mistaken for one."
          (candidates (list file (expand-file-name file root))))
     (seq-find #'file-readable-p candidates)))
 
+(defun llminate-chat-nav--reference-at (pos)
+  "Return (FILE LINE COLUMN) for the reference at POS in the chat buffer, or nil."
+  (with-current-buffer (llminate-chat--log-buffer)
+    (when (and (>= pos (point-min)) (< pos (point-max)))
+      (when-let* ((file (get-text-property pos 'llminate-file)))
+        (list file
+              (get-text-property pos 'llminate-file-line)
+              (get-text-property pos 'llminate-file-column))))))
+
 (defun llminate-chat-nav-visit-file (&optional pos)
-  "Open the file reference at POS (point by default)."
+  "Open the file reference at POS (point by default).
+
+Reads the reference from the CHAT buffer explicitly.  Called from
+`next-error' after an earlier reference has been visited, the current
+buffer is that file, and a lookup at POS there is meaningless or out of
+range."
   (interactive)
   (let* ((pos (or pos (point)))
-         (file (get-text-property pos 'llminate-file))
-         (line (get-text-property pos 'llminate-file-line))
-         (col  (get-text-property pos 'llminate-file-column))
+         (ref (llminate-chat-nav--reference-at pos))
+         (file (nth 0 ref))
+         (line (nth 1 ref))
+         (col  (nth 2 ref))
          (path (and file (llminate-chat-nav--resolve file))))
     (cond
      ((null file) (message "[llminate] No file reference at point"))
