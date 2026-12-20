@@ -1,0 +1,6 @@
+{"type":"session","sessionId":"session-00e46361-9fc2-426f-bb45-b0d628ef0aa5","cwd":"/private/tmp/claude-501/-Users-mickillah-Code-rust-projects-paragen/bd3a13aa-fba0-424b-a554-431eccacefc5/scratchpad/cx"}
+{"type":"status","phase":"turn_start","turn":1}
+{"type":"status","phase":"step_start","turn":1,"step":1}
+{"type":"status","phase":"step_end","turn":1,"step":1}
+{"type":"status","phase":"turn_end","turn":1,"reason":{"kind":"error","error":{"message":"llm-deepseek: no API key for provider route \"deepseek-official\"; store DEEPSEEK_API_KEY through the credentials service (the web Models page writes it), or export DEEPSEEK_API_KEY in the launching environment","code":"MISSING_CREDENTIAL"}}}
+{"type":"final","sessionId":"session-00e46361-9fc2-426f-bb45-b0d628ef0aa5","reason":{"kind":"error","error":{"message":"llm-deepseek: no API key for provider route \"deepseek-official\"; store DEEPSEEK_API_KEY through the credentials service (the web Models page writes it), or export DEEPSEEK_API_KEY in the launching environment","code":"MISSING_CREDENTIAL"}},"text":""}

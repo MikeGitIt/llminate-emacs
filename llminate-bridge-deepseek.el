@@ -201,7 +201,10 @@ The id is stored per backend; the next prompt passes it via --session-id."
           llminate-bridge--state 'idle
           llminate-bridge--response-callback nil
           llminate-bridge--accumulated-text "")
-    (run-hook-with-args 'llminate-bridge-end-hook (or reason "completed"))
+    ;; Every other adapter ends a turn with "complete"; DSH's own word
+    ;; for it is "completed".  Hook consumers get the package's word.
+    (ignore reason)
+    (run-hook-with-args 'llminate-bridge-end-hook "complete")
     (unwind-protect
         (when callback
           (funcall callback 'end text))
